@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "model_id": "umxhq_vocals_v1",
+  "source_type": 1,
+  "license": "MIT",
+  "sample_rate": 44100,
+  "chunk_samples": 264600,
+  "overlap_samples": 44100,
+  "min_ram_gb": 4,
+  "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "nuance_pitch_conf_threshold": 0.75
+}

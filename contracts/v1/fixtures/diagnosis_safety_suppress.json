@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "take_id": "20261225T143400Z_e5f60718",
+  "song_id": "9f86d081884c7d65_326000",
+  "created_at_utc": "2026-12-25T14:34:00Z",
+  "mode": "karaoke",
+  "baseline_source": "calibrated",
+  "tier0_status": "pass",
+  "tier0_warnings": [],
+  "octave_shift": 0,
+  "take_start_media_frame": 480000,
+  "solo_metrics": {
+    "voiced_duration_ms": 62000,
+    "pitch_stability_score": 61.2,
+    "dynamics_range_db": 10.5,
+    "snr_db": 23.1
+  },
+  "karaoke_metrics": {
+    "pitch_match_pct": 71.0,
+    "rhythm_error_mean_ms": 4.0,
+    "rhythm_abs_error_mean_ms": 18.2,
+    "rhythm_error_sd_ms": 14.0,
+    "rhythm_lag_saturated": false
+  },
+  "priority_issues": [
+    {
+      "rule_id": "VOC_FALSETTO_PUSH",
+      "category": "priority",
+      "tier": 1,
+      "priority": 95,
+      "is_vocal_safety_load": true,
+      "message_key": "issue.voc_falsetto_push",
+      "params": {
+        "note_name": "E5",
+        "duration_sec": 3.45
+      },
+      "start_ms": 12000,
+      "end_ms": 15450,
+      "is_song_wide": false
+    }
+  ],
+  "timbre_options": [],
+  "expression_advice": [],
+  "suppressed_notes": [
+    {
+      "rule_id": "PIT_HIGH_FLAT",
+      "message_key": "suppress.strain_root_cause",
+      "params": {
+        "primary_rule_id": "VOC_FALSETTO_PUSH"
+      }
+    }
+  ]
+}

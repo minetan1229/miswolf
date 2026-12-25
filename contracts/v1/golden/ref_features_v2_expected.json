@@ -1,0 +1,13 @@
+{
+  "byte_size": 688,
+  "crc32_u32": 2163581365,
+  "source_type": 1,
+  "frame_count": 10,
+  "total_samples": 6368,
+  "global_valid_flags": 3,
+  "tuning_offset_cent": 12.5,
+  "phrase_count": 1,
+  "guide_note_count": 1,
+  "vibrato_span_count": 1,
+  "scoop_span_count": 1
+}

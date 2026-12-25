@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "take_id": "20261225T143300Z_d4e5f607",
+  "created_at_utc": "2026-12-25T14:33:00Z",
+  "mode": "solo",
+  "baseline_source": "fallback",
+  "tier0_status": "reject",
+  "tier0_reject_reason": "SYS_CLIPPING",
+  "tier0_warnings": [],
+  "octave_shift": 0,
+  "take_start_media_frame": 0,
+  "solo_metrics": {
+    "voiced_duration_ms": 12400,
+    "pitch_stability_score": 0.0,
+    "dynamics_range_db": 0.0,
+    "snr_db": 0.0
+  },
+  "priority_issues": [],
+  "timbre_options": [],
+  "expression_advice": [],
+  "suppressed_notes": []
+}

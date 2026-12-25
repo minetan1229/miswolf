@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "route_fingerprint": "builtin_mic_v1_48000_mono",
+  "calibrated_at_utc": "2026-12-25T14:20:00Z",
+  "noise_floor_dbfs": -62.5,
+  "floor_clamp_ratio": 0.0,
+  "latency_offset_samples": 1920,
+  "chest_baseline": {
+    "f0_median_midi": 55.2,
+    "f0_p10_midi": 52.0,
+    "f0_p90_midi": 58.4,
+    "hnr_median_db": 18.4,
+    "cpp_median_db": 14.2,
+    "h1_h2_median_db": 3.1,
+    "rms_median_dbfs": -21.0,
+    "voiced_duration_ms": 2650
+  },
+  "falsetto_baseline": {
+    "f0_median_midi": 69.0,
+    "f0_p10_midi": 67.5,
+    "f0_p90_midi": 71.2,
+    "hnr_median_db": 15.1,
+    "cpp_median_db": 11.8,
+    "rms_median_dbfs": -24.5,
+    "voiced_duration_ms": 2400
+  }
+}

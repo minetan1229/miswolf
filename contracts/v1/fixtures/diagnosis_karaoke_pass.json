@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "take_id": "20261225T143000Z_a1b2c3d4",
+  "song_id": "9f86d081884c7d65_326000",
+  "created_at_utc": "2026-12-25T14:30:00Z",
+  "mode": "karaoke",
+  "baseline_source": "calibrated",
+  "tier0_status": "pass",
+  "tier0_warnings": [],
+  "octave_shift": 0,
+  "take_start_media_frame": 0,
+  "solo_metrics": {
+    "voiced_duration_ms": 184200,
+    "pitch_stability_score": 82.4,
+    "dynamics_range_db": 14.8,
+    "snr_db": 26.5
+  },
+  "karaoke_metrics": {
+    "pitch_match_pct": 84.2,
+    "rhythm_error_mean_ms": 12.4,
+    "rhythm_abs_error_mean_ms": 28.0,
+    "rhythm_error_sd_ms": 19.6,
+    "rhythm_lag_saturated": false
+  },
+  "priority_issues": [
+    {
+      "rule_id": "PIT_HIGH_FLAT",
+      "category": "priority",
+      "tier": 1,
+      "priority": 85,
+      "is_vocal_safety_load": false,
+      "message_key": "issue.pit_high_flat",
+      "params": {
+        "note_name": "C5",
+        "median_error_cent": -42.0,
+        "phrase_count": 3
+      },
+      "start_ms": 74000,
+      "end_ms": 75400,
+      "is_song_wide": false
+    }
+  ],
+  "timbre_options": [
+    {
+      "rule_id": "OPT_HUSKY_TIMBRE",
+      "category": "timbre",
+      "tier": 3,
+      "priority": 40,
+      "is_vocal_safety_load": false,
+      "message_key": "timbre.husky_stable",
+      "params": {
+        "stability_score": 82.4,
+        "hnr_delta_db": -2.4
+      },
+      "start_ms": 0,
+      "end_ms": 326000,
+      "is_song_wide": true
+    }
+  ],
+  "expression_advice": [
+    {
+      "rule_id": "ADV_REF_VIBRATO",
+      "category": "expression_advice",
+      "tier": 4,
+      "priority": 20,
+      "is_vocal_safety_load": false,
+      "message_key": "advice.ref_vibrato_tail",
+      "params": {
+        "note_name": "A4",
+        "ref_rate_hz": 5.6,
+        "ref_extent_cent": 32.0
+      },
+      "source_span": {
+        "start_ms": 40000,
+        "end_ms": 41800,
+        "is_song_wide": false
+      }
+    }
+  ],
+  "suppressed_notes": []
+}
