@@ -185,8 +185,10 @@ C++ ヘッダ必須 `static_assert`:
    - 戻り値: `1 = 新規フレーム取得`, `0 = 更新なし`, `< 0 = mw_status_t`。
    - **C++ 実装禁止事項**: `Get*ArrayElements` / `GetPrimitiveArrayCritical` / `New*Array` / `FindClass` を禁止し、スタック配列から **`SetLongArrayRegion` / `SetFloatArrayRegion`** のみで転送する。
 4. **オフライン解析・バイナリ生成（`@WorkerThread` 専用）**
-   - `nativeBuildRefFeaturesBin(jobId: Long, vocalPcmPath: String, sourceType: Int, outBinPath: String): Int`
-     - `sourceType` は `{1, 2}` のみ許可（`3` やその他は `MW_ERR_INVALID_ARG`）。`*.tmp` へ書き出し→`fsync`→アトミック `rename` を行う。キャンセル検知時は一時ファイルを削除し `MW_ERR_CANCELLED` (`-105`) を返す。
+   - `nativeBuildRefFeaturesBin(jobId: Long, vocalPcmPath: String, sampleFormat: Int, sourceType: Int, outBinPath: String): Int`
+     - `sampleFormat`: `1 = PCM_I16_LE`（オンデマンド再生成用）, `2 = PCM_F32_LE`。`sourceType` は `{1, 2}` のみ許可（その他は `MW_ERR_INVALID_ARG`）。`*.tmp` へ書き出し→`fsync`→アトミック `rename` を行う。キャンセル検知時は一時ファイルを削除し `MW_ERR_CANCELLED` (`-105`) を返す。
+   - `nativeFinalizeSeparatedStems(jobId: Long, orig44kPath: String?, vocals44kPath: String, noVocals44kPath: String?, sourceType: Int, corrLr: Double, outDirPath: String, outTotalSamples48k: LongArray): Int`
+     - `44.1kHz -> 48kHz` 連続ポリフェーズ FIR リサンプリング・相関モノラルダウンミックス・`umxhq` 位相整合減算＋`-1 dBFS` リミッター・Float32 からの `ref_features.bin` 生成・TPDF ディザ＋`48kHz mono Int16 LE`（`ref_vocal.pcm`, `inst.pcm`）書出を 1 秒ストリーミングチャンクで完結する（`nativeCancelJob` 対応）。
    - `nativeCancelJob(jobId: Long): Unit` / `nativeGetJobProgress(jobId: Long): Int`（`0..100`、`std::atomic` 参照、Java コールバック不使用）
    - `nativeExtractUserTakeFeatures(jobId: Long, userPcmPath: String, noiseFloorDbfs: Float, agcSuspected: Boolean, outDirectBuf: ByteBuffer, outWrittenBytes: IntArray): Int`
      - `source_type = 3 (user_take)` で `outDirectBuf`（`3.25 MiB` 再利用バッファ、`isDirect == true` 必須、`outWrittenBytes.size >= 1`）へ直接シリアライズする。
@@ -286,6 +288,8 @@ C++ ヘッダ必須 `static_assert`:
 - `VoiceBaselineDto`: `f0_median_midi: Float`, `f0_p10_midi: Float`, `f0_p90_midi: Float`, `hnr_median_db: Float`, `cpp_median_db: Float`, `h1_h2_median_db: Float?`, `rms_median_dbfs: Float`, `voiced_duration_ms: Long`（裏声ベースライン時は `h1_h2_median_db = null`）。
 - `CalibrationProfileDto`: `schema_version = 1`, `route_fingerprint: String`, `calibrated_at_utc: String`, `noise_floor_dbfs: Float`, `floor_clamp_ratio: Float`, `latency_offset_samples: Long`, `chest_baseline: VoiceBaselineDto? = null`, `falsetto_baseline: VoiceBaselineDto? = null`。
 - `ModelManifestDto`: `schema_version = 1`, `model_id: String`, `source_type: Int`（`1` or `2`）, `license: ModelLicense`（`"MIT"` / `"Apache-2.0"`）, `sample_rate: Int`, `chunk_samples: Int`, `overlap_samples: Int`, `min_ram_gb: Int`, `sha256: String`, `nuance_pitch_conf_threshold: Float = 0.75f`。
+- `SongMetaDto` (`songs/<song_id>/meta.json`): `schema_version = 1`, `song_id: String`, `source_type: Int`, `model_id: String`, `total_samples_48k: Long`, `duration_ms: Long`, `input_sha256: String`。
+- `SeparationCheckpointDto` (`staging/<job_id>/checkpoint.json`): 詳細は `DD-5` §4 準拠（`schema_version = 1`, `snake_case`, 1/2 ステム両対応）。
 
 ## 6. 契約フィクスチャ & CI 検証マトリクス（`contracts/v1/`）
 

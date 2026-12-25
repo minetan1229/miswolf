@@ -103,7 +103,7 @@ Version: `1.1.0` (BD-3 / BD-4 / BD-5 / BD-6 Delta Revision — Frozen after 5-Pa
     - ファイル末尾トレーラ: `crc32: u32`（IEEE 802.3、ファイル先頭〜`crc32` 直前までの全ヘッダ＋全ペイロードを保護）。
     - 再生成規則: `format_version != 2 || dsp_algo_version != CURRENT || source_type != expected || crc32_mismatch || size_mismatch` 時は **選択曲のみのオンデマンド非同期再生成**（進捗表示・キャンセル可、診断遷移 `p95 < 250ms` SLA 計測対象外）を Int16 PCM から実行する。Int16 PCM 不在時は `ReferenceData.Absent` フォールバックまたは再分離を案内する。
 - **ストレージと耐破損性・4GB RAM 予算**:
-  - パス: `filesDir/miswolf/`（Auto Backup 除外）。ソロテイクは `takes/_solo/<take_id>/`、楽曲 ID は `song_id = <sha256_16bytes_hex>_<decoded_duration_ms>`（`dur_ms = floor(total_samples / 48.0)`）。
+  - パス: `filesDir/miswolf/`（Auto Backup 除外）。ソロテイクは `takes/_solo/<take_id>/`、楽曲 ID は `song_id = <sha256_8bytes_16hex>_<decoded_duration_ms>`（`dur_ms = total_samples_48k / 48L`）。
   - 書込は `staging/<job_id>/` 経由の `*.tmp -> fsync -> rename -> fsync(parent_dir)`、事前 `StatFs` 空き容量チェック。
   - ライフサイクル分離: 大容量 PCM は **グローバル LRU 512 MiB（設定で 1 GiB まで拡張可）を最優先上限** とし、その範囲内で 1 曲あたり未ピン留め 10 テイク上限を適用する。軽量解析サマリ JSON は独立保持。
   - 4GB RAM ピーク予算: Oboe 先読みダブルバッファ `<= 2 MiB`、SoA `DirectByteBuffer` 単面再利用 `3.25 MiB`（`<= 6 MiB` 予算厳守・Mutex リース管理）、Diagnosis 波形は `100fps rms_dbfs`（`< 240 KiB`）から直接 `ImageBitmap`（`<= 2 MiB`）を生成し Int16 PCM 全量ロードを禁止する。
