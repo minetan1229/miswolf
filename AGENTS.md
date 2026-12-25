@@ -12,9 +12,9 @@ Version: `1.0.0` (Basic Design Frozen)
 ## 2. 参照ドキュメント（Single Source of Truth）
 作業開始前に必ず以下を確認すること。
 1. `.agents/rules.md`: コーディング規約・データ契約・ライセンス制約・CI ゲート。
-2. `.agents/projects.md`: BD-1〜BD-6 および T-07 横断統合を凍結した基本設計マスター。
-3. `DESIGN.md`: UI トークン（WCAG AA）・画面仕様・60–120fps Canvas 規約・UI CI ガードレール。
-4. `TODO.md`: M0〜M4 マイルストーンと各ステップの事前検証基準。
+2. `docs/BASIC_DESIGN.md`: BD-1〜BD-6 および T-07 横断統合を凍結した基本設計マスター。
+3. `docs/DESIGN.md`: UI トークン（WCAG AA）・画面仕様・60–120fps Canvas 規約・UI CI ガードレール。
+4. `docs/TODO.md`: M0〜M4 マイルストーンと各ステップの事前検証基準。
 
 ## 3. 設計・開発の基本原則
 - **SOLID / KISS / YAGNI / DRY**: 責務を1つに絞り、境界には必ず DI（コンストラクタ注入）を用いる。不要な抽象化や将来予測だけのコードを書かない。

@@ -1,0 +1,1745 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>miswolf — Pixel 9a UI Prototype</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  :root {
+    --bg-page: #F2F4F7;
+    --canvas: #FFFFFF;
+    --surface: #F5F6F8;
+    --surface-hover: #ECEEF2;
+
+    /* Meta Deep Slate & Quiet Hierarchy */
+    --ink: #1C2B33;
+    --ink-sub: #5A6570;
+    --ink-muted: #8A949E;
+    --hairline: #EEF0F3;
+    --border: #E2E6EA;
+
+    /* Scarce Meta Blue */
+    --brand: #0467DF;
+    --brand-hover: #0356B8;
+
+    /* Karaoke & Semantic */
+    --karaoke-hit: #FBBF24;
+    --danger: #D92D20;
+    --danger-bg: #FEF3F2;
+
+    --r-card: 16px;
+    --r-control: 12px;
+    --r-pill: 9999px;
+
+    --shadow-phone: 0 18px 44px rgba(28, 43, 51, 0.10), 0 2px 10px rgba(28, 43, 51, 0.05);
+    --shadow-seg: 0 1px 2px rgba(28, 43, 51, 0.07);
+
+    /* Confident Scale Contrast for Pixel 9a (412dp, 6.3" 20:9) */
+    --t-num-xl: 40px;
+    --t-display: 30px;
+    --t-title: 19px;
+    --t-heading: 17px;
+    --t-body: 16px;
+    --t-sub: 13px;
+    --t-nav: 11px;
+
+    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Noto Sans JP", sans-serif;
+  }
+
+  @keyframes fadeIn {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+
+  @keyframes sheetUp {
+    from { opacity: 0; transform: translateY(14px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  body {
+    background: var(--bg-page);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 14px 16px 32px;
+    gap: 14px;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Quiet Floating Preview Controls */
+  .preview-controls {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .seg-track {
+    display: inline-flex;
+    align-items: center;
+    background: rgba(28, 43, 51, 0.06);
+    padding: 3px;
+    border-radius: var(--r-pill);
+    gap: 2px;
+    flex-wrap: wrap;
+  }
+
+  .seg-btn {
+    height: 28px;
+    padding: 0 12px;
+    border: none;
+    border-radius: var(--r-pill);
+    background: transparent;
+    color: var(--ink-sub);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 140ms ease, color 140ms ease;
+  }
+
+  .seg-btn:hover { color: var(--ink); }
+
+  .seg-btn.active {
+    background: var(--canvas);
+    color: var(--ink);
+    font-weight: 600;
+    box-shadow: var(--shadow-seg);
+  }
+
+  /* Pixel 9a Canvas (412dp width, 20:9 tall ratio) */
+  .phone-frame {
+    width: 420px;
+    max-width: 100%;
+    background: #1C1F22;
+    border-radius: 40px;
+    padding: 4px;
+    box-shadow: var(--shadow-phone);
+  }
+
+  .phone-screen {
+    width: 412px;
+    max-width: 100%;
+    height: 820px;
+    background: var(--canvas);
+    color: var(--ink);
+    border-radius: 36px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+  }
+
+  .phone-screen.scale-130 {
+    --t-num-xl: 44px;
+    --t-display: 34px;
+    --t-title: 21px;
+    --t-heading: 19px;
+    --t-body: 18px;
+    --t-sub: 15px;
+    --t-nav: 12px;
+  }
+
+  /* Generous Top Clearance for Pixel 9a Punch-Hole Camera (~48dp) — Zero Header Bar Box */
+  .top-row {
+    padding: 58px 18px 8px 22px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-shrink: 0;
+    background: var(--canvas);
+  }
+
+  .top-row.sub-screen {
+    padding: 52px 16px 8px 12px;
+  }
+
+  .top-left {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .page-display {
+    font-size: var(--t-display);
+    font-weight: 700;
+    line-height: 1.15;
+    letter-spacing: -0.025em;
+    color: var(--ink);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .sub-title {
+    font-size: var(--t-title);
+    font-weight: 700;
+    letter-spacing: -0.015em;
+    color: var(--ink);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .icon-btn {
+    width: 42px;
+    height: 42px;
+    border-radius: var(--r-pill);
+    border: none;
+    background: transparent;
+    color: var(--ink);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 140ms ease;
+  }
+
+  .icon-btn:hover { background: var(--surface); }
+
+  .text-action {
+    height: 40px;
+    padding: 0 12px;
+    border: none;
+    border-radius: var(--r-pill);
+    background: transparent;
+    color: var(--brand);
+    font-family: inherit;
+    font-size: 15px;
+    font-weight: 600;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 140ms ease;
+  }
+
+  .text-action:hover { background: var(--surface); }
+  .text-action.quiet { color: var(--ink-sub); font-weight: 500; }
+
+  /* Scrollable Screen Body */
+  .screen-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 16px 22px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 28px;
+    animation: fadeIn 140ms ease;
+  }
+
+  .screen-body.focused-sing {
+    padding: 6px 0 0;
+    gap: 0;
+    overflow: hidden;
+  }
+
+  /* Typography with Clear Scale Hierarchy */
+  .t-heading {
+    font-size: var(--t-heading);
+    font-weight: 700;
+    line-height: 1.35;
+    color: var(--ink);
+  }
+
+  .t-body {
+    font-size: var(--t-body);
+    font-weight: 400;
+    line-height: 1.55;
+    color: var(--ink);
+  }
+
+  .t-body-bold {
+    font-size: var(--t-body);
+    font-weight: 600;
+    line-height: 1.4;
+    color: var(--ink);
+  }
+
+  .t-sub {
+    font-size: var(--t-sub);
+    font-weight: 400;
+    line-height: 1.5;
+    color: var(--ink-sub);
+  }
+
+  .t-sub-bold {
+    font-size: var(--t-sub);
+    font-weight: 600;
+    line-height: 1.45;
+    color: var(--ink-sub);
+  }
+
+  .t-metric {
+    font-size: var(--t-num-xl);
+    font-weight: 700;
+    line-height: 1.08;
+    letter-spacing: -0.03em;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink);
+  }
+
+  .t-unit {
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--ink-sub);
+    margin-left: 3px;
+  }
+
+  .t-num { font-variant-numeric: tabular-nums; }
+
+  /* Calm Surfaces */
+  .section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 12px;
+  }
+
+  .summary-band {
+    background: var(--surface);
+    border-radius: var(--r-card);
+    padding: 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    cursor: pointer;
+    transition: background 140ms ease;
+  }
+
+  .summary-band:hover { background: var(--surface-hover); }
+
+  .metric-split {
+    display: grid;
+    grid-template-columns: 1fr 1px 1fr;
+    gap: 18px;
+    align-items: center;
+  }
+
+  .v-divider {
+    width: 1px;
+    height: 44px;
+    background: var(--border);
+  }
+
+  .surface-block {
+    background: var(--surface);
+    border-radius: var(--r-card);
+    padding: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  /* Generous Native List Rows */
+  .list {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .list-row {
+    padding: 16px 2px;
+    border-bottom: 1px solid var(--hairline);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    cursor: pointer;
+    transition: opacity 120ms ease;
+  }
+
+  .list-row:hover { opacity: 0.72; }
+  .list-row:last-child { border-bottom: none; }
+
+  .row-chev {
+    color: var(--ink-muted);
+    font-size: 20px;
+    line-height: 1;
+    flex-shrink: 0;
+  }
+
+  .status-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: var(--r-pill);
+    flex-shrink: 0;
+    margin-top: 7px;
+  }
+
+  /* Natural Thumb-Zone Primary Action */
+  .home-footer-action {
+    margin-top: auto;
+    padding-top: 8px;
+  }
+
+  .btn-primary {
+    width: 100%;
+    height: 56px;
+    padding: 0 22px;
+    border: none;
+    border-radius: var(--r-pill);
+    background: var(--ink);
+    color: #FFFFFF;
+    font-family: inherit;
+    font-size: 16px;
+    font-weight: 600;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    transition: background 140ms ease, transform 120ms ease;
+  }
+
+  .btn-primary:hover { background: #263A45; }
+  .btn-primary:active { transform: scale(0.985); }
+
+  .btn-brand {
+    width: 100%;
+    height: 54px;
+    padding: 0 22px;
+    border: none;
+    border-radius: var(--r-pill);
+    background: var(--brand);
+    color: #FFFFFF;
+    font-family: inherit;
+    font-size: 16px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 140ms ease, transform 120ms ease;
+  }
+
+  .btn-brand:hover { background: var(--brand-hover); }
+  .btn-brand:active { transform: scale(0.985); }
+
+  .btn-secondary {
+    width: 100%;
+    height: 48px;
+    padding: 0 18px;
+    border: 1px solid var(--border);
+    border-radius: var(--r-pill);
+    background: var(--canvas);
+    color: var(--ink);
+    font-family: inherit;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .btn-secondary:hover { background: var(--surface); }
+
+  .btn-link {
+    border: none;
+    background: transparent;
+    color: var(--brand);
+    font-family: inherit;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  /* Segmented Control */
+  .app-seg {
+    display: grid;
+    background: var(--surface);
+    padding: 4px;
+    border-radius: var(--r-control);
+    gap: 2px;
+  }
+
+  .app-seg.on-surface { background: #E9ECEF; }
+  .app-seg.cols-2 { grid-template-columns: 1fr 1fr; }
+  .app-seg.cols-3 { grid-template-columns: 1fr 1fr 1fr; }
+
+  .app-seg-btn {
+    min-height: 38px;
+    padding: 6px 8px;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--ink-sub);
+    font-family: inherit;
+    font-size: 14px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 140ms ease, color 140ms ease;
+  }
+
+  .app-seg-btn.active {
+    background: var(--canvas);
+    color: var(--ink);
+    font-weight: 600;
+    box-shadow: var(--shadow-seg);
+  }
+
+  /* Separation Mini-Bar */
+  .sep-bar {
+    position: relative;
+    background: var(--surface);
+    padding: 12px 22px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-shrink: 0;
+  }
+
+  .sep-bar.hidden { display: none; }
+
+  .sep-line {
+    position: absolute;
+    top: 0;
+    left: 0;
+    height: 2px;
+    background: var(--brand);
+    transition: width 220ms ease;
+  }
+
+  /* Quiet Minimal Bottom Navigation */
+  .bottom-nav {
+    height: 60px;
+    padding: 4px 12px 0;
+    background: var(--canvas);
+    border-top: 1px solid var(--hairline);
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    flex-shrink: 0;
+  }
+
+  .bottom-nav.hidden { display: none; }
+
+  .nav-tab {
+    border: none;
+    background: transparent;
+    color: var(--ink-muted);
+    font-family: inherit;
+    font-size: var(--t-nav);
+    font-weight: 500;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    cursor: pointer;
+    transition: color 140ms ease;
+  }
+
+  .nav-tab.active {
+    color: var(--ink);
+    font-weight: 600;
+  }
+
+  .gesture-bar {
+    height: 18px;
+    background: var(--canvas);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .gesture-pill {
+    width: 108px;
+    height: 4px;
+    border-radius: var(--r-pill);
+    background: #D8DCE2;
+  }
+
+  /* Sing Screen */
+  .sing-target {
+    margin: 4px 16px 8px;
+    padding: 12px 16px;
+    background: var(--surface);
+    border-radius: var(--r-control);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .sing-stage {
+    flex: 1;
+    margin: 6px 16px 0;
+    background: #141E24;
+    border-radius: var(--r-card);
+    position: relative;
+    overflow: hidden;
+  }
+
+  .sing-hud {
+    position: absolute;
+    top: 16px;
+    left: 18px;
+    right: 18px;
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    pointer-events: none;
+  }
+
+  .sing-note-readout {
+    font-size: 16px;
+    font-weight: 600;
+    color: #E5E7EB;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .sing-cent-readout {
+    font-size: 18px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .sing-lrc-wrap {
+    position: absolute;
+    bottom: 20px;
+    left: 14px;
+    right: 14px;
+    text-align: center;
+    pointer-events: none;
+  }
+
+  .sing-lrc {
+    display: inline-block;
+    position: relative;
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    color: rgba(255, 255, 255, 0.35);
+    white-space: nowrap;
+  }
+
+  .sing-lrc-fill {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    overflow: hidden;
+    color: var(--karaoke-hit);
+    white-space: nowrap;
+  }
+
+  .sing-dock {
+    padding: 18px 22px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    flex-shrink: 0;
+  }
+
+  .sing-controls {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    gap: 16px;
+  }
+
+  .sing-side-btn {
+    height: 48px;
+    border: 1px solid var(--border);
+    border-radius: var(--r-pill);
+    background: var(--canvas);
+    color: var(--ink);
+    font-family: inherit;
+    font-size: 15px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .sing-side-btn.active {
+    background: var(--ink);
+    color: #FFFFFF;
+    border-color: var(--ink);
+  }
+
+  .rec-trigger {
+    width: 72px;
+    height: 72px;
+    border-radius: var(--r-pill);
+    border: 2.5px solid var(--ink);
+    background: var(--canvas);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+
+  .rec-core {
+    width: 54px;
+    height: 54px;
+    border-radius: var(--r-pill);
+    background: var(--danger);
+    transition: width 150ms ease, height 150ms ease, border-radius 150ms ease;
+  }
+
+  .rec-trigger.recording .rec-core {
+    width: 26px;
+    height: 26px;
+    border-radius: 5px;
+  }
+
+  /* Bottom Sheet */
+  .sheet-overlay {
+    position: absolute;
+    inset: 0;
+    background: rgba(28, 43, 51, 0.42);
+    display: none;
+    align-items: flex-end;
+    z-index: 30;
+  }
+
+  .sheet-overlay.open { display: flex; }
+
+  .sheet-body {
+    width: 100%;
+    max-height: 76%;
+    background: var(--canvas);
+    border-radius: 20px 20px 0 0;
+    padding: 12px 22px 28px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    box-shadow: 0 -8px 24px rgba(28, 43, 51, 0.14);
+    animation: sheetUp 180ms ease;
+  }
+
+  .sheet-grabber {
+    width: 36px;
+    height: 4px;
+    border-radius: var(--r-pill);
+    background: var(--border);
+    margin: 0 auto;
+  }
+
+  .safety-box {
+    border-left: 3px solid var(--danger);
+    background: var(--danger-bg);
+    padding: 14px 16px;
+    border-radius: 0 var(--r-control) var(--r-control) 0;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+</style>
+</head>
+<body>
+
+  <div class="preview-controls">
+    <div class="seg-track" role="tablist" aria-label="画面切替">
+      <button class="seg-btn active" data-jump="home">Home</button>
+      <button class="seg-btn" data-jump="karaoke">Karaoke</button>
+      <button class="seg-btn" data-jump="growth">Growth</button>
+      <button class="seg-btn" data-jump="sing-karaoke">Sing (比較)</button>
+      <button class="seg-btn" data-jump="sing-solo">Sing (ソロ)</button>
+      <button class="seg-btn" data-jump="diagnosis">Diagnosis</button>
+    </div>
+
+    <div class="seg-track" aria-label="文字サイズ">
+      <button class="seg-btn active" data-scale="100">1.0x</button>
+      <button class="seg-btn" data-scale="130">1.3x</button>
+    </div>
+  </div>
+
+  <div class="phone-frame">
+    <div class="phone-screen" id="phoneScreen">
+      <div class="top-row" id="topRow"></div>
+
+      <div class="screen-body" id="screenBody"></div>
+
+      <div class="sep-bar hidden" id="sepStrip">
+        <div class="sep-line" id="sepFill" style="width:64%;"></div>
+        <div>
+          <div class="t-sub-bold" style="color:var(--ink);" id="sepText">分離中 · 夜に駆ける</div>
+          <div class="t-sub t-num" id="sepPct">64%</div>
+        </div>
+        <button class="text-action quiet" id="sepBtn">一時停止</button>
+      </div>
+
+      <nav class="bottom-nav" id="bottomNav">
+        <button class="nav-tab active" data-nav="home">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>
+          <span>Home</span>
+        </button>
+        <button class="nav-tab" data-nav="karaoke">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/></svg>
+          <span>Karaoke</span>
+        </button>
+        <button class="nav-tab" data-nav="growth">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 17 9 11 13 15 21 7"/><polyline points="16 7 21 7 21 12"/></svg>
+          <span>Growth</span>
+        </button>
+      </nav>
+
+      <div class="gesture-bar"><div class="gesture-pill"></div></div>
+
+      <div class="sheet-overlay" id="sheetOverlay">
+        <div class="sheet-body" id="sheetBody"></div>
+      </div>
+    </div>
+  </div>
+
+<script>
+const state = {
+  screen: 'home',
+  singMode: 'karaoke',
+  recording: false,
+  loopOn: false,
+  retryTarget: null,
+  sepActive: false,
+  sepPaused: false,
+  sepPct: 64,
+  abMode: '50',
+  lrSplit: false,
+  diagTab: 'compare',
+  timbreKeep: true,
+  showRefNuance: true,
+  rafId: null,
+  phase: 0
+};
+
+const issues = [
+  {
+    id: 'VOC_FALSETTO_PUSH',
+    type: 'priority',
+    time: '01:14',
+    title: '高音裏声の押し込み負荷',
+    fact: 'C5付近で力みが増え、直後に音程が不安定になっています。',
+    action: '音量を少し落とし、息を細く保ったまま「フー」の口形で入り直します。',
+    safety: true,
+    metrics: 'F0: 523 Hz (C5) · 安定度低下 -18% · 1.4秒'
+  },
+  {
+    id: 'PIT_TAIL_DROP',
+    type: 'priority',
+    time: '00:42',
+    title: 'フレーズ末尾の音程下がり',
+    fact: 'ロングトーンの終わりで平均 -34 cent 下がる傾向があります。',
+    action: '息を切る直前だけ、語尾の支えを0.2秒長く保ちます。',
+    safety: false,
+    metrics: '末尾偏差: -34 cent · 4 / 6 フレーズ'
+  },
+  {
+    id: 'OPT_HUSKY_TIMBRE',
+    type: 'timbre',
+    time: '曲全体',
+    title: '安定したハスキー質感',
+    fact: '中音域で一定の息成分が出ています（喉への負荷なし）。',
+    action: '明瞭度を上げたい場合だけ、子音の位置を少し前に寄せます。',
+    safety: false,
+    metrics: '中音域HNR差分: -2.4 dB · ばらつき小'
+  },
+  {
+    id: 'ADV_REF_VIBRATO',
+    type: 'advice',
+    time: '00:40',
+    title: '原曲ビブラート（A4 ロングトーン後半）',
+    fact: '本人は後半0.5秒だけ揺らしています（あなたはストレート）。必須ではありませんが、語尾に余韻を足したい時のヒントです。',
+    action: '伸ばし始めて最初の1拍は真っ直ぐ保ち、息を切る直前だけ小さく揺らしてみます。',
+    safety: false,
+    metrics: '原曲揺れ: 5.6 Hz · 幅 ±32 cent · 後半 0.52秒'
+  },
+  {
+    id: 'ADV_REF_SCOOP',
+    type: 'advice',
+    time: '00:12',
+    title: '原曲しゃくり（E4 フレーズ頭）',
+    fact: '本人は半音下から滑らかに持ち上げて入っています。今の真っ直ぐな入りも自然なので好みで使い分けられます。',
+    action: '語頭の子音を少し長めに取り、母音に乗る瞬間だけ下からすくい上げます。',
+    safety: false,
+    metrics: '原曲入り上昇: -110 cent -> 0 cent (0.14秒)'
+  }
+];
+
+const iconBack = '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>';
+const iconSettings = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/></svg>';
+
+function stopAnim() {
+  if (state.rafId) {
+    cancelAnimationFrame(state.rafId);
+    state.rafId = null;
+  }
+}
+
+function syncChrome() {
+  const focused = state.screen === 'sing' || state.screen === 'diagnosis';
+  document.getElementById('bottomNav').classList.toggle('hidden', focused);
+  document.getElementById('sepStrip').classList.toggle('hidden', focused || !state.sepActive);
+  document.getElementById('screenBody').classList.toggle('focused-sing', state.screen === 'sing');
+
+  document.querySelectorAll('.nav-tab').forEach(t => {
+    t.classList.toggle('active', t.dataset.nav === state.screen);
+  });
+
+  const activeJump = state.screen === 'sing'
+    ? (state.singMode === 'solo' ? 'sing-solo' : 'sing-karaoke')
+    : state.screen;
+  document.querySelectorAll('[data-jump]').forEach(b => {
+    b.classList.toggle('active', b.dataset.jump === activeJump);
+  });
+
+  document.getElementById('sepText').textContent = state.sepPaused ? '一時停止中 · 夜に駆ける' : '分離中 · 夜に駆ける';
+  document.getElementById('sepBtn').textContent = state.sepPaused ? '再開' : '一時停止';
+  document.getElementById('sepPct').textContent = state.sepPct + '%';
+  document.getElementById('sepFill').style.width = state.sepPct + '%';
+}
+
+function renderTopRow() {
+  const bar = document.getElementById('topRow');
+  const isSub = state.screen === 'sing' || state.screen === 'diagnosis';
+  bar.classList.toggle('sub-screen', isSub);
+
+  if (state.screen === 'home') {
+    bar.innerHTML = `
+      <div class="top-left"><span class="page-display">miswolf</span></div>
+      <button class="icon-btn" id="btnSettings" aria-label="設定">${iconSettings}</button>
+    `;
+    document.getElementById('btnSettings').addEventListener('click', openSettings);
+  } else if (state.screen === 'karaoke') {
+    bar.innerHTML = `
+      <div class="top-left"><span class="page-display">Karaoke</span></div>
+      <button class="text-action" id="btnImport">+ 曲を追加</button>
+    `;
+    document.getElementById('btnImport').addEventListener('click', () => {
+      state.sepActive = true;
+      state.sepPaused = false;
+      state.sepPct = Math.min(96, state.sepPct + 12);
+      syncChrome();
+    });
+  } else if (state.screen === 'growth') {
+    bar.innerHTML = `
+      <div class="top-left"><span class="page-display">Growth</span></div>
+      <span class="t-sub t-num" style="padding-right:4px;">直近 7 テイク</span>
+    `;
+  } else if (state.screen === 'sing') {
+    const k = state.singMode === 'karaoke';
+    bar.innerHTML = `
+      <div class="top-left">
+        <button class="icon-btn" id="btnSingBack" aria-label="戻る">${iconBack}</button>
+        <span class="sub-title">${k ? 'Pretender' : 'ソロ診断'}</span>
+      </div>
+      <button class="text-action quiet" id="btnSwitchMode">${k ? 'ソロへ' : '比較へ'}</button>
+    `;
+    document.getElementById('btnSingBack').addEventListener('click', () => {
+      state.recording = false;
+      state.screen = k ? 'karaoke' : 'home';
+      render();
+    });
+    document.getElementById('btnSwitchMode').addEventListener('click', () => {
+      state.singMode = k ? 'solo' : 'karaoke';
+      render();
+    });
+  } else if (state.screen === 'diagnosis') {
+    bar.innerHTML = `
+      <div class="top-left">
+        <button class="icon-btn" id="btnDiagHome" aria-label="戻る">${iconBack}</button>
+        <span class="sub-title">診断結果</span>
+      </div>
+      <button class="text-action" id="btnDiagSing">再歌唱</button>
+    `;
+    document.getElementById('btnDiagHome').addEventListener('click', () => { state.screen = 'home'; render(); });
+    document.getElementById('btnDiagSing').addEventListener('click', () => { state.screen = 'sing'; render(); });
+  }
+}
+
+function render() {
+  stopAnim();
+  closeSheet();
+  syncChrome();
+  renderTopRow();
+  const el = document.getElementById('screenBody');
+
+  if (state.screen === 'home') {
+    el.innerHTML = `
+      <div>
+        <div class="section-head">
+          <span class="t-sub-bold">前回の結果 · Pretender</span>
+          <button class="btn-link" id="btnOpenDiag">詳しく見る ›</button>
+        </div>
+        <div class="summary-band" id="cardLastTake">
+          <div class="metric-split">
+            <div>
+              <div class="t-sub" style="margin-bottom:4px;">音程一致率</div>
+              <div class="t-metric">84.2<span class="t-unit">%</span></div>
+            </div>
+            <div class="v-divider"></div>
+            <div>
+              <div class="t-sub" style="margin-bottom:4px;">リズム誤差</div>
+              <div class="t-metric">28<span class="t-unit">ms</span></div>
+            </div>
+          </div>
+          <div class="t-sub">昨日 21:14 · 課題 2件 · 個性 1件</div>
+        </div>
+      </div>
+
+      <div>
+        <div class="section-head">
+          <span class="t-sub-bold">すぐ歌う</span>
+          <button class="btn-link" id="btnAllSongs">曲一覧 ›</button>
+        </div>
+        <div class="list">
+          <div class="list-row" data-home-song="1">
+            <div>
+              <div class="t-body-bold">Pretender</div>
+              <div class="t-sub t-num">05:26 · 前回 84.2%</div>
+            </div>
+            <span class="row-chev">›</span>
+          </div>
+          <div class="list-row" data-home-song="2">
+            <div>
+              <div class="t-body-bold">群青</div>
+              <div class="t-sub t-num">04:08 · 前回 81.0%</div>
+            </div>
+            <span class="row-chev">›</span>
+          </div>
+          <div class="list-row" data-home-song="3">
+            <div>
+              <div class="t-body-bold">Lemon</div>
+              <div class="t-sub t-num">04:15 · 歌詞あり</div>
+            </div>
+            <span class="row-chev">›</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="home-footer-action">
+        <button class="btn-primary" id="btnHomeSolo">伴奏なしで今すぐ計測</button>
+      </div>
+    `;
+    document.getElementById('btnOpenDiag').addEventListener('click', () => { state.screen = 'diagnosis'; render(); });
+    document.getElementById('cardLastTake').addEventListener('click', () => { state.screen = 'diagnosis'; render(); });
+    document.getElementById('btnAllSongs').addEventListener('click', () => { state.screen = 'karaoke'; render(); });
+    document.getElementById('btnHomeSolo').addEventListener('click', () => {
+      state.singMode = 'solo';
+      state.retryTarget = null;
+      state.screen = 'sing';
+      render();
+    });
+    el.querySelectorAll('[data-home-song]').forEach(r => r.addEventListener('click', () => {
+      state.singMode = 'karaoke';
+      state.retryTarget = null;
+      state.screen = 'sing';
+      render();
+    }));
+  }
+
+  else if (state.screen === 'karaoke') {
+    el.innerHTML = `
+      <div class="list">
+        <div class="list-row" data-song="1">
+          <div>
+            <div class="t-body-bold">Pretender</div>
+            <div class="t-sub t-num">05:26 · 分離済 · 3テイク</div>
+          </div>
+          <span class="row-chev">›</span>
+        </div>
+
+        <div class="list-row" data-song="2">
+          <div>
+            <div class="t-body-bold">群青</div>
+            <div class="t-sub t-num">04:08 · 分離済 · 1テイク</div>
+          </div>
+          <span class="row-chev">›</span>
+        </div>
+
+        <div class="list-row" data-song="3">
+          <div>
+            <div class="t-body-bold">Lemon</div>
+            <div class="t-sub t-num">04:15 · 分離済 · 歌詞あり</div>
+          </div>
+          <span class="row-chev">›</span>
+        </div>
+      </div>
+    `;
+    el.querySelectorAll('[data-song]').forEach(r => r.addEventListener('click', () => {
+      state.singMode = 'karaoke';
+      state.retryTarget = null;
+      state.screen = 'sing';
+      render();
+    }));
+  }
+
+  else if (state.screen === 'growth') {
+    el.innerHTML = `
+      <div class="summary-band" style="cursor:default;">
+        <div style="display:flex; justify-content:space-between; align-items:baseline;">
+          <div>
+            <div class="t-sub" style="margin-bottom:4px;">音程一致率</div>
+            <div class="t-metric">84.2<span class="t-unit">%</span></div>
+          </div>
+          <span class="t-sub-bold t-num" style="color:var(--brand);">前回比 +2.1%</span>
+        </div>
+        <svg viewBox="0 0 320 100" width="100%" height="100">
+          <line x1="4" y1="20" x2="316" y2="20" stroke="#E2E5E9"/>
+          <line x1="4" y1="54" x2="316" y2="54" stroke="#E2E5E9"/>
+          <line x1="4" y1="88" x2="316" y2="88" stroke="#E2E5E9"/>
+          <polyline fill="none" stroke="#0467DF" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" points="12,74 60,66 108,68 156,50 204,44 252,34 304,26"/>
+          <circle cx="304" cy="26" r="5.5" fill="#0467DF" stroke="#FFFFFF" stroke-width="2"/>
+        </svg>
+      </div>
+
+      <div>
+        <div class="section-head"><span class="t-sub-bold">最近のテイク</span></div>
+        <div class="list">
+          <div class="list-row" data-hist="1">
+            <div>
+              <div class="t-body-bold">Pretender</div>
+              <div class="t-sub t-num">昨日 21:14 · 課題 2件</div>
+            </div>
+            <span class="t-body-bold t-num">84.2%</span>
+          </div>
+          <div class="list-row" data-hist="2">
+            <div>
+              <div class="t-body-bold">ソロ練習</div>
+              <div class="t-sub t-num">12/23 19:05</div>
+            </div>
+            <span class="t-body-bold t-num">安定度 81</span>
+          </div>
+        </div>
+      </div>
+    `;
+    el.querySelectorAll('[data-hist]').forEach(r => r.addEventListener('click', () => {
+      state.screen = 'diagnosis';
+      render();
+    }));
+  }
+
+  else if (state.screen === 'sing') {
+    const k = state.singMode === 'karaoke';
+    el.innerHTML = `
+      ${state.retryTarget ? `
+        <div class="sing-target">
+          <span class="t-sub-bold" style="color:var(--ink);">目標: ${state.retryTarget}</span>
+          <button class="btn-link" id="btnClearTarget">解除</button>
+        </div>
+      ` : ''}
+
+      <div class="sing-stage">
+        <canvas id="singCanvas" style="width:100%; height:100%; display:block;"></canvas>
+        <div class="sing-hud">
+          <span class="sing-note-readout" id="noteText">A4 · 440.0 Hz</span>
+          <span class="sing-cent-readout" id="centText" style="color:#FBBF24;">-4 cent</span>
+        </div>
+        ${k ? `
+          <div class="sing-lrc-wrap">
+            <span class="sing-lrc"><span id="lrcBase">君とのラブストーリー それは予想通り</span><span class="sing-lrc-fill" id="lrcFill" style="width:0%;">君とのラブストーリー それは予想通り</span></span>
+          </div>
+        ` : ''}
+      </div>
+
+      <div class="sing-dock">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+          <span class="t-sub t-num" style="color:${state.recording ? 'var(--danger)' : 'var(--ink-sub)'}; font-weight:${state.recording ? '600' : '400'};">${state.recording ? '録音中 · 00:18.4' : 'タップして録音'}</span>
+          ${k ? `<button class="btn-link" id="btnToggleNuance" style="font-size:13px; color:${state.showRefNuance ? 'var(--brand)' : 'var(--ink-muted)'};">本人表現(〜/⤴): ${state.showRefNuance ? 'ON' : 'OFF'}</button>` : '<span class="t-sub">白: 自分の声</span>'}
+        </div>
+        <div class="sing-controls">
+          <button class="sing-side-btn" id="btnBackPhrase">1戻し</button>
+          <button class="rec-trigger ${state.recording ? 'recording' : ''}" id="btnRec" aria-label="録音">
+            <div class="rec-core"></div>
+          </button>
+          <button class="sing-side-btn ${state.loopOn ? 'active' : ''}" id="btnLoop">A-B</button>
+        </div>
+      </div>
+    `;
+
+    if (state.retryTarget) {
+      document.getElementById('btnClearTarget').addEventListener('click', () => {
+        state.retryTarget = null;
+        render();
+      });
+    }
+    document.getElementById('btnRec').addEventListener('click', () => {
+      if (!state.recording) {
+        state.recording = true;
+        state.sepPaused = true;
+        render();
+      } else {
+        state.recording = false;
+        state.screen = 'diagnosis';
+        render();
+      }
+    });
+    document.getElementById('btnBackPhrase').addEventListener('click', () => {
+      state.phase = Math.max(0, state.phase - 2.0);
+    });
+    document.getElementById('btnLoop').addEventListener('click', () => {
+      state.loopOn = !state.loopOn;
+      render();
+    });
+    const btnNuance = document.getElementById('btnToggleNuance');
+    if (btnNuance) {
+      btnNuance.addEventListener('click', () => {
+        state.showRefNuance = !state.showRefNuance;
+        render();
+      });
+    }
+
+    runSingCanvas();
+  }
+
+  else if (state.screen === 'diagnosis') {
+    el.innerHTML = `
+      <div class="app-seg cols-2">
+        <button class="app-seg-btn ${state.diagTab === 'compare' ? 'active' : ''}" data-dtab="compare">Compare</button>
+        <button class="app-seg-btn ${state.diagTab === 'score' ? 'active' : ''}" data-dtab="score">Score</button>
+      </div>
+
+      <div class="surface-block">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <span class="t-sub-bold">タイムライン</span>
+          <span class="t-sub t-num">01:14 / 05:26</span>
+        </div>
+        <canvas id="diagCanvas" style="width:100%; height:60px; display:block; cursor:pointer;"></canvas>
+        <div style="display:flex; align-items:center; gap:8px;">
+          <div class="app-seg on-surface cols-3" style="flex:1;">
+            <button class="app-seg-btn ${state.abMode === 'A' ? 'active' : ''}" data-ab="A">原曲</button>
+            <button class="app-seg-btn ${state.abMode === '50' ? 'active' : ''}" data-ab="50">50:50</button>
+            <button class="app-seg-btn ${state.abMode === 'B' ? 'active' : ''}" data-ab="B">自分</button>
+          </div>
+          <button class="text-action quiet" style="background:${state.lrSplit ? 'var(--ink)' : '#E9ECEF'}; color:${state.lrSplit ? '#FFFFFF' : 'var(--ink)'};" id="btnLR">L/R</button>
+        </div>
+      </div>
+
+      <div>
+        <div class="section-head"><span class="t-sub-bold">優先課題</span></div>
+        <div class="list">
+          ${issues.filter(i => i.type === 'priority').map(i => `
+            <div class="list-row" data-issue="${i.id}" style="align-items:flex-start;">
+              <div style="display:flex; gap:10px; align-items:flex-start; min-width:0;">
+                <span class="status-dot" style="background:${i.safety ? 'var(--danger)' : 'var(--brand)'};"></span>
+                <div style="min-width:0;">
+                  <div class="t-body-bold">${i.title}</div>
+                  <div class="t-sub" style="margin-top:3px;">${i.fact}</div>
+                </div>
+              </div>
+              <span class="t-sub-bold t-num" style="color:${i.safety ? 'var(--danger)' : 'var(--ink-sub)'}; flex-shrink:0;">${i.time}</span>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+
+      <div>
+        <div class="section-head"><span class="t-sub-bold">個性オプション</span></div>
+        <div class="surface-block">
+          ${issues.filter(i => i.type === 'timbre').map(i => `
+            <div data-issue="${i.id}" style="cursor:pointer;">
+              <div class="t-body-bold">${i.title}</div>
+              <div class="t-sub" style="margin-top:3px;">${i.fact}</div>
+            </div>
+            <div class="app-seg on-surface cols-2">
+              <button class="app-seg-btn ${state.timbreKeep ? 'active' : ''}" id="btnKeep">そのまま残す</button>
+              <button class="app-seg-btn ${!state.timbreKeep ? 'active' : ''}" id="btnAdj">調整する</button>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+
+      <div>
+        <div class="section-head">
+          <span class="t-sub-bold">表現アドバイス（任意）</span>
+          <span class="t-sub">加点対象外</span>
+        </div>
+        <div class="list">
+          ${issues.filter(i => i.type === 'advice').map(i => `
+            <div class="list-row" data-issue="${i.id}" style="align-items:flex-start;">
+              <div style="min-width:0;">
+                <div class="t-body-bold">${i.title}</div>
+                <div class="t-sub" style="margin-top:3px;">${i.fact}</div>
+              </div>
+              <span class="row-chev">›</span>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+    `;
+
+    el.querySelectorAll('[data-dtab]').forEach(b => b.addEventListener('click', () => { state.diagTab = b.dataset.dtab; render(); }));
+    el.querySelectorAll('[data-ab]').forEach(b => b.addEventListener('click', () => { state.abMode = b.dataset.ab; render(); }));
+    document.getElementById('btnLR').addEventListener('click', () => { state.lrSplit = !state.lrSplit; render(); });
+    document.getElementById('btnKeep').addEventListener('click', (e) => { e.stopPropagation(); state.timbreKeep = true; render(); });
+    document.getElementById('btnAdj').addEventListener('click', (e) => { e.stopPropagation(); state.timbreKeep = false; render(); });
+    el.querySelectorAll('[data-issue]').forEach(row => row.addEventListener('click', () => {
+      const found = issues.find(x => x.id === row.dataset.issue);
+      if (found) openCorrection(found);
+    }));
+    drawTimeline();
+  }
+}
+
+function runSingCanvas() {
+  const c = document.getElementById('singCanvas');
+  if (!c) return;
+  const ctx = c.getContext('2d');
+  const dpr = window.devicePixelRatio || 1;
+  const r = c.getBoundingClientRect();
+  c.width = r.width * dpr;
+  c.height = r.height * dpr;
+  ctx.scale(dpr, dpr);
+  const w = r.width, h = r.height;
+
+  const midiMin = 60, midiMax = 74;
+  const labelRows = [
+    { midi: 72, label: 'C5' },
+    { midi: 69, label: 'A4' },
+    { midi: 67, label: 'G4' },
+    { midi: 64, label: 'E4' },
+    { midi: 60, label: 'C4' }
+  ];
+  const noteNames = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+  const topPad = 56, botPad = 62, leftAxis = 38, rightPad = 14;
+  const plotW = w - leftAxis - rightPad;
+  const plotH = h - topPad - botPad;
+  const midiToY = m => topPad + ((midiMax - m) / (midiMax - midiMin)) * plotH;
+
+  // Authentic karaoke page-by-page phrases (like DAM 精密採点 / JOYSOUND 分析採点)
+  // Entire phrase's correct guide bars are visible across the screen; playhead sweeps left -> right.
+  const pageLen = 8.0;
+  const pages = [
+    {
+      lyrics: '君とのラブストーリー それは予想通り',
+      notes: [
+        // s: start beat, d: duration, m: target MIDI, bias: pitch offset, scoop/tailDrop simulate real singing
+        { s: 0.3, d: 1.1, m: 64, bias:  0.00, scoop: -0.65, tailDrop:  0.00, vib: 0.05, refScoop: true },
+        { s: 1.5, d: 0.9, m: 67, bias:  0.04, scoop: -0.15, tailDrop:  0.00, vib: 0.05 },
+        { s: 2.5, d: 1.8, m: 69, bias: -0.02, scoop: -0.20, tailDrop: -0.58, vib: 0.12, refVib: true }, // starts hit, tail drops flat
+        { s: 4.8, d: 0.8, m: 67, bias:  0.03, scoop: -0.10, tailDrop:  0.00, vib: 0.05 },
+        { s: 5.7, d: 0.9, m: 71, bias: -0.04, scoop: -0.25, tailDrop:  0.00, vib: 0.07 },
+        { s: 6.7, d: 1.0, m: 69, bias:  0.02, scoop: -0.10, tailDrop:  0.00, vib: 0.08 }
+      ]
+    },
+    {
+      lyrics: 'いざ始まれば ひとり芝居だ',
+      notes: [
+        { s: 0.3, d: 1.0, m: 67, bias:  0.00, scoop: -0.20, tailDrop:  0.00, vib: 0.06 },
+        { s: 1.4, d: 1.1, m: 69, bias:  0.03, scoop: -0.15, tailDrop:  0.00, vib: 0.06 },
+        { s: 2.6, d: 2.1, m: 72, bias: -0.52, scoop: -0.25, tailDrop: -0.18, vib: 0.09, refScoop: true, refVib: true }, // high C5 flat miss -> red below bar
+        { s: 5.2, d: 0.9, m: 69, bias:  0.04, scoop: -0.15, tailDrop:  0.00, vib: 0.05 },
+        { s: 6.2, d: 1.4, m: 67, bias: -0.02, scoop: -0.10, tailDrop: -0.45, vib: 0.10, refVib: true }  // hit then slight tail drop
+      ]
+    }
+  ];
+
+  const HIT_TOLERANCE = 0.35; // +/-35 cents (within karaoke guide bar)
+
+  function sampleNoteAndVoice(page, t) {
+    for (let i = 0; i < page.notes.length; i++) {
+      const n = page.notes[i];
+      if (t >= n.s && t <= n.s + n.d) {
+        const u = (t - n.s) / n.d;
+        const scoop = (n.scoop && u < 0.20) ? n.scoop * (1 - u / 0.20) : 0;
+        const vib = u > 0.25 ? Math.sin((t - n.s) * 18) * n.vib * Math.min(1, (u - 0.25) * 3) : 0;
+        const tail = (n.tailDrop && u > 0.68) ? n.tailDrop * ((u - 0.68) / 0.32) : 0;
+        const voiceMidi = n.m + n.bias + scoop + vib + tail;
+        const diff = voiceMidi - n.m;
+        const isHit = Math.abs(diff) <= HIT_TOLERANCE;
+        return { voiceMidi, targetMidi: n.m, diff, isHit, note: n };
+      }
+    }
+    return null;
+  }
+
+  const drawRoundRect = (x, y, bw, bh, rad) => {
+    const rr = Math.min(rad, bw / 2, bh / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.lineTo(x + bw - rr, y);
+    ctx.quadraticCurveTo(x + bw, y, x + bw, y + rr);
+    ctx.lineTo(x + bw, y + bh - rr);
+    ctx.quadraticCurveTo(x + bw, y + bh, x + bw - rr, y + bh);
+    ctx.lineTo(x + rr, y + bh);
+    ctx.quadraticCurveTo(x, y + bh, x, y + bh - rr);
+    ctx.lineTo(x, y + rr);
+    ctx.quadraticCurveTo(x, y, x + rr, y);
+    ctx.closePath();
+  };
+
+  let lastPageIdx = -1;
+
+  function tick() {
+    state.phase += state.recording ? 0.026 : 0.017;
+    const isKaraoke = state.singMode === 'karaoke';
+
+    // Dark high-contrast karaoke stage
+    ctx.fillStyle = '#101820';
+    ctx.fillRect(0, 0, w, h);
+
+    // Horizontal semitone grid & note labels
+    ctx.font = '600 12px -apple-system, BlinkMacSystemFont, sans-serif';
+    ctx.textBaseline = 'middle';
+    for (let m = midiMin; m <= midiMax; m++) {
+      const y = midiToY(m);
+      const isNatural = labelRows.some(lr => lr.midi === m);
+      ctx.strokeStyle = isNatural ? 'rgba(255,255,255,0.13)' : 'rgba(255,255,255,0.04)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(leftAxis, y);
+      ctx.lineTo(w - rightPad, y);
+      ctx.stroke();
+    }
+    labelRows.forEach(lr => {
+      ctx.fillStyle = 'rgba(209,213,219,0.80)';
+      ctx.fillText(lr.label, 8, midiToY(lr.midi));
+    });
+
+    if (isKaraoke) {
+      const totalPages = pages.length;
+      const pageIdx = Math.floor(state.phase / pageLen) % totalPages;
+      const page = pages[pageIdx];
+      const tInPage = state.phase % pageLen;
+      const beatToX = b => leftAxis + (b / pageLen) * plotW;
+      const cursorX = beatToX(tInPage);
+      const barH = 14;
+
+      // Sync phrase lyrics when page flips
+      if (pageIdx !== lastPageIdx) {
+        lastPageIdx = pageIdx;
+        const lb = document.getElementById('lrcBase');
+        const lf = document.getElementById('lrcFill');
+        if (lb) lb.textContent = page.lyrics;
+        if (lf) lf.textContent = page.lyrics;
+      }
+      const lf = document.getElementById('lrcFill');
+      if (lf) {
+        const pct = Math.min(100, Math.max(0, (tInPage / pageLen) * 100));
+        lf.style.width = pct.toFixed(1) + '%';
+      }
+
+      // 1. Draw ALL reference (correct) guide bars for the entire phrase clearly
+      page.notes.forEach(n => {
+        const x0 = beatToX(n.s);
+        const bw = (n.d / pageLen) * plotW;
+        const y = midiToY(n.m) - barH / 2;
+
+        drawRoundRect(x0, y, bw, barH, 5);
+        ctx.fillStyle = '#2B3E52';
+        ctx.fill();
+        ctx.strokeStyle = '#6E8FAE';
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+
+        // Optional original-singer nuance anatomy markers (no forced scoring)
+        if (state.showRefNuance) {
+          if (n.refScoop) {
+            // Subtle scoop-in arc at start of bar
+            ctx.strokeStyle = '#93C5FD';
+            ctx.lineWidth = 1.6;
+            ctx.beginPath();
+            ctx.moveTo(x0 - 6, y + barH + 5);
+            ctx.quadraticCurveTo(x0 - 1, y + barH + 3, x0 + 2, y + barH / 2);
+            ctx.stroke();
+          }
+          if (n.refVib) {
+            // Subtle sine wave above the tail half of the bar indicating original singer vibrato
+            const vx0 = x0 + bw * 0.45;
+            const vx1 = x0 + bw - 2;
+            const vy = y - 6;
+            ctx.strokeStyle = '#93C5FD';
+            ctx.lineWidth = 1.4;
+            ctx.beginPath();
+            for (let vx = vx0; vx <= vx1; vx += 2) {
+              const wy = vy + Math.sin((vx - vx0) * 0.65) * 2.2;
+              if (vx === vx0) ctx.moveTo(vx, wy);
+              else ctx.lineTo(vx, wy);
+            }
+            ctx.stroke();
+          }
+        }
+      });
+
+      // 2. For every sung moment up to cursorX:
+      //    - When voice matches the guide bar (|diff| <= tolerance), light up ONLY that matched span of the bar in karaoke gold.
+      //    - Always draw the user's actual vocal pitch line (gold when matched, red when sharp/flat outside the bar).
+      let hitSamples = 0;
+      let totalVoiced = 0;
+
+      // Pass A: Exact per-column gold highlight INSIDE the matched guide bar segments
+      page.notes.forEach(n => {
+        const xStart = beatToX(n.s);
+        const xEnd = Math.min(cursorX, beatToX(n.s + n.d));
+        if (xEnd <= xStart) return;
+        const y = midiToY(n.m) - barH / 2;
+
+        ctx.save();
+        drawRoundRect(xStart, y, (n.d / pageLen) * plotW, barH, 5);
+        ctx.clip();
+
+        const step = 2;
+        for (let x = xStart; x < xEnd; x += step) {
+          const bt = ((x - leftAxis) / plotW) * pageLen;
+          const s = sampleNoteAndVoice(page, bt);
+          if (s) {
+            totalVoiced++;
+            if (s.isHit) {
+              hitSamples++;
+              ctx.fillStyle = '#FBBF24';
+              ctx.fillRect(x, y, step + 0.5, barH);
+              // Subtle bright top rim so matched interval pops clearly
+              ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+              ctx.fillRect(x, y, step + 0.5, 2);
+            }
+          }
+        }
+        ctx.restore();
+      });
+
+      // Pass B: Draw actual vocal pitch contour (colored per segment: white-gold on hit, coral-red when off-pitch)
+      let prev = null;
+      for (let x = leftAxis; x <= cursorX; x += 2) {
+        const bt = ((x - leftAxis) / plotW) * pageLen;
+        const s = sampleNoteAndVoice(page, bt);
+        if (s) {
+          const y = midiToY(s.voiceMidi);
+          if (prev) {
+            ctx.strokeStyle = s.isHit ? '#FEF08A' : '#F87171';
+            ctx.lineWidth = s.isHit ? 2.4 : 2.8;
+            ctx.lineCap = 'round';
+            ctx.beginPath();
+            ctx.moveTo(prev.x, prev.y);
+            ctx.lineTo(x, y);
+            ctx.stroke();
+          }
+          prev = { x, y };
+        } else {
+          prev = null;
+        }
+      }
+
+      // 3. Sweeping vertical playhead (left -> right across phrase)
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(cursorX, topPad - 10);
+      ctx.lineTo(cursorX, h - botPad + 10);
+      ctx.stroke();
+
+      // 4. Live pitch cursor dot & HUD
+      const cur = sampleNoteAndVoice(page, tInPage);
+      const nt = document.getElementById('noteText');
+      const ct = document.getElementById('centText');
+      if (cur) {
+        const cy = midiToY(cur.voiceMidi);
+        ctx.fillStyle = cur.isHit ? '#FBBF24' : '#F87171';
+        ctx.beginPath();
+        ctx.arc(cursorX, cy, 6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+
+        const nearest = Math.round(cur.voiceMidi);
+        const hz = 440 * Math.pow(2, (cur.voiceMidi - 69) / 12);
+        const cent = Math.round(cur.diff * 100);
+        const name = noteNames[((nearest % 12) + 12) % 12] + (Math.floor(nearest / 12) - 1);
+        const matchPct = totalVoiced > 0 ? Math.round((hitSamples / totalVoiced) * 100) : 0;
+        if (nt) nt.textContent = name + ' · ' + hz.toFixed(1) + ' Hz';
+        if (ct) {
+          ct.textContent = (cent >= 0 ? '+' : '') + cent + ' cent' + (totalVoiced > 5 ? ' · 一致 ' + matchPct + '%' : '');
+          ct.style.color = cur.isHit ? '#FBBF24' : '#F87171';
+        }
+      } else {
+        if (nt) nt.textContent = '-- · 休符';
+        if (ct) {
+          const matchPct = totalVoiced > 0 ? Math.round((hitSamples / totalVoiced) * 100) : null;
+          ct.textContent = matchPct !== null ? '区間一致 ' + matchPct + '%' : '--';
+          ct.style.color = '#9CA3AF';
+        }
+      }
+    } else {
+      // Solo mode (no reference track): scrolling live vocal pitch trace
+      const px = leftAxis + plotW * 0.72;
+      const pxPerBeat = 42;
+      const page = pages[0];
+      const nowBeat = state.phase;
+
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 2.8;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      let inStroke = false;
+      ctx.beginPath();
+      for (let x = leftAxis; x <= px; x += 2) {
+        const bt = (((nowBeat - (px - x) / pxPerBeat) % pageLen) + pageLen) % pageLen;
+        const s = sampleNoteAndVoice(page, bt);
+        if (s) {
+          const y = midiToY(s.voiceMidi);
+          if (!inStroke) { ctx.moveTo(x, y); inStroke = true; }
+          else { ctx.lineTo(x, y); }
+        } else {
+          inStroke = false;
+        }
+      }
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(255,255,255,0.32)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(px, topPad - 8);
+      ctx.lineTo(px, h - botPad + 8);
+      ctx.stroke();
+
+      const cur = sampleNoteAndVoice(page, nowBeat % pageLen);
+      const nt = document.getElementById('noteText');
+      const ct = document.getElementById('centText');
+      if (cur) {
+        const cy = midiToY(cur.voiceMidi);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.beginPath();
+        ctx.arc(px, cy, 5.5, 0, Math.PI * 2);
+        ctx.fill();
+        const nearest = Math.round(cur.voiceMidi);
+        const hz = 440 * Math.pow(2, (cur.voiceMidi - 69) / 12);
+        const name = noteNames[((nearest % 12) + 12) % 12] + (Math.floor(nearest / 12) - 1);
+        if (nt) nt.textContent = name + ' · ' + hz.toFixed(1) + ' Hz';
+        if (ct) { ct.textContent = 'ソロ計測中'; ct.style.color = '#D1D5DB'; }
+      } else {
+        if (nt) nt.textContent = '-- · 無音';
+        if (ct) { ct.textContent = '待機中'; ct.style.color = '#9CA3AF'; }
+      }
+    }
+
+    state.rafId = requestAnimationFrame(tick);
+  }
+  state.rafId = requestAnimationFrame(tick);
+}
+
+function drawTimeline() {
+  const c = document.getElementById('diagCanvas');
+  if (!c) return;
+  const ctx = c.getContext('2d');
+  const dpr = window.devicePixelRatio || 1;
+  const r = c.getBoundingClientRect();
+  c.width = r.width * dpr;
+  c.height = r.height * dpr;
+  ctx.scale(dpr, dpr);
+  const w = r.width, h = r.height;
+
+  ctx.clearRect(0, 0, w, h);
+  for (let x = 2; x < w - 2; x += 4) {
+    const amp = 8 + Math.abs(Math.sin(x * 0.07) * 18) + Math.abs(Math.cos(x * 0.17) * 8);
+    ctx.fillStyle = x < w * 0.52 ? '#0467DF' : '#9CA3AF';
+    ctx.globalAlpha = 0.55;
+    ctx.fillRect(x, (h - amp) / 2, 2, amp);
+  }
+  ctx.globalAlpha = 1;
+  [{ x: w * 0.3, col: '#0467DF' }, { x: w * 0.65, col: '#D92D20' }].forEach(p => {
+    ctx.strokeStyle = p.col;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(p.x, 4); ctx.lineTo(p.x, h - 4); ctx.stroke();
+    ctx.fillStyle = p.col;
+    ctx.beginPath(); ctx.arc(p.x, 7, 4, 0, Math.PI * 2); ctx.fill();
+  });
+  c.addEventListener('click', () => openCorrection(issues[0]));
+}
+
+function openCorrection(item) {
+  const body = document.getElementById('sheetBody');
+  body.innerHTML = `
+    <div class="sheet-grabber"></div>
+    <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+      <div class="t-heading">${item.title}</div>
+      <button class="text-action quiet" id="btnCloseSheet">閉じる</button>
+    </div>
+
+    ${item.safety ? `
+      <div class="safety-box">
+        <div class="t-sub-bold" style="color:var(--danger); margin-bottom:2px;">安全ガイド</div>
+        <div class="t-sub" style="color:var(--ink);">喉に痛みや嗄れがある場合はここで休憩してください。</div>
+      </div>
+    ` : ''}
+
+    <div>
+      <div class="t-sub-bold" style="margin-bottom:4px;">次に試すこと</div>
+      <div class="t-body">${item.action}</div>
+    </div>
+
+    <div style="display:flex; flex-direction:column; gap:8px;">
+      <button class="btn-brand" id="btnSheetRetry">${item.safety ? '脱力を確認して再試行' : 'この課題で再試行'}</button>
+      <button class="btn-secondary" id="btnSheetAB">A/B ループ再生（前後 1 秒）</button>
+    </div>
+
+    <details>
+      <summary class="t-sub-bold" style="cursor:pointer; color:var(--ink);">計測メトリクス</summary>
+      <div class="t-sub t-num" style="margin-top:6px;">${item.metrics}</div>
+    </details>
+  `;
+  document.getElementById('sheetOverlay').classList.add('open');
+  document.getElementById('btnCloseSheet').addEventListener('click', closeSheet);
+  document.getElementById('btnSheetRetry').addEventListener('click', () => {
+    state.retryTarget = item.title;
+    state.screen = 'sing';
+    render();
+  });
+  document.getElementById('btnSheetAB').addEventListener('click', (e) => {
+    e.target.textContent = e.target.textContent.includes('停止') ? 'A/B ループ再生（前後 1 秒）' : '再生中 · タップで停止';
+  });
+}
+
+function openSettings() {
+  const body = document.getElementById('sheetBody');
+  body.innerHTML = `
+    <div class="sheet-grabber"></div>
+    <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+      <div class="t-heading">設定</div>
+      <button class="text-action quiet" id="btnCloseSheet">閉じる</button>
+    </div>
+    <div class="surface-block" style="gap:6px;">
+      <div class="t-body-bold">マイク校正</div>
+      <div class="t-sub t-num">校正済 · 環境ノイズ -58 dBFS · 遅延 18 ms</div>
+      <div><button class="btn-link" id="btnCalib">再校正する ›</button></div>
+    </div>
+    <div class="t-sub">分離モデル: <strong style="color:var(--ink);">umxhq (35.6 MB · MIT)</strong><br>キャッシュ: <span class="t-num">184 / 512 MiB</span></div>
+    <div style="display:flex; flex-direction:column; gap:8px;">
+      <button class="btn-secondary" id="btnClrTmp">一時ファイルを削除 (12 MiB)</button>
+      <button class="btn-secondary" style="border-color:var(--danger); color:var(--danger);" id="btnClrStem">分離済み音源を削除 (172 MiB)</button>
+    </div>
+  `;
+  document.getElementById('sheetOverlay').classList.add('open');
+  document.getElementById('btnCloseSheet').addEventListener('click', closeSheet);
+  document.getElementById('btnCalib').addEventListener('click', (e) => { e.target.textContent = '校正をやり直しました（デモ）'; });
+  document.getElementById('btnClrTmp').addEventListener('click', e => { e.target.textContent = '一時ファイルを削除しました'; });
+  document.getElementById('btnClrStem').addEventListener('click', e => { e.target.textContent = '削除確認済み（デモ）'; });
+}
+
+function closeSheet() {
+  document.getElementById('sheetOverlay').classList.remove('open');
+}
+
+document.getElementById('sheetOverlay').addEventListener('click', e => {
+  if (e.target.id === 'sheetOverlay') closeSheet();
+});
+document.getElementById('sepBtn').addEventListener('click', () => {
+  state.sepPaused = !state.sepPaused;
+  syncChrome();
+});
+document.querySelectorAll('[data-scale]').forEach(b => b.addEventListener('click', () => {
+  document.querySelectorAll('[data-scale]').forEach(x => x.classList.toggle('active', x === b));
+  document.getElementById('phoneScreen').classList.toggle('scale-130', b.dataset.scale === '130');
+}));
+document.querySelectorAll('[data-nav]').forEach(b => b.addEventListener('click', () => {
+  state.screen = b.dataset.nav;
+  render();
+}));
+document.querySelectorAll('[data-jump]').forEach(b => b.addEventListener('click', () => {
+  const j = b.dataset.jump;
+  if (j === 'sing-karaoke') { state.singMode = 'karaoke'; state.screen = 'sing'; }
+  else if (j === 'sing-solo') { state.singMode = 'solo'; state.screen = 'sing'; }
+  else { state.screen = j; }
+  render();
+}));
+
+render();
+</script>
+</body>
+</html>

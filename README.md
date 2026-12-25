@@ -80,9 +80,10 @@ flowchart LR
 
 - [`AGENTS.md`](AGENTS.md) — 開発運用憲法・Git ワークフロー・検証ハーネス
 - [`.agents/rules.md`](.agents/rules.md) — コーディング規約・データ契約・ライセンス制約・CI ゲート
-- [`.agents/projects.md`](.agents/projects.md) — 基本設計マスター仕様（BD-1〜BD-6 + 横断統合 T-07 凍結版）
-- [`DESIGN.md`](DESIGN.md) — UI / UX デザインシステム（`awesome-design-md` 形式準拠・WCAG AA・CI ガードレール）
-- [`TODO.md`](TODO.md) — 詳細設計（DD-T01〜DD-T08）および実装ロードマップ（M0〜M4）
+- [`docs/BASIC_DESIGN.md`](docs/BASIC_DESIGN.md) — 基本設計マスター仕様（BD-1〜BD-6 + 横断統合 T-07 凍結版）
+- [`docs/DESIGN.md`](docs/DESIGN.md) — UI / UX デザインシステム（`awesome-design-md` 形式準拠・WCAG AA・CI ガードレール）
+- [`docs/ui-preview.html`](docs/ui-preview.html) — Pixel 9a 向けインタラクティブ UI プロトタイプ（単一 HTML）
+- [`docs/TODO.md`](docs/TODO.md) — 詳細設計（DD-T01〜DD-T08）および実装ロードマップ（M0〜M4）
 
 ## ステータス
 
