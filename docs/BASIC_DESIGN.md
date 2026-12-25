@@ -56,8 +56,8 @@ Version: `1.1.0` (BD-3 / BD-4 / BD-5 / BD-6 Delta Revision — Frozen after 5-Pa
   - **分離ボーカル側の品質ガード（`umxhq` / `htdemucs` 共通）**:
     - 原曲側 `ref_vibrato_spans[]` / `ref_scoop_spans[]` の付与は、上記フレームゲート（`>= 0.72`）と **AND 条件** で「ノート内平均 `pitch_confidence >= 0.75`」「RMS 局所フロア差 `>= +15 dB`」「フレーム間異常ジャンプ（ハモリ飛び）なし」をすべて満たす高信頼ノートのみに限定する（false-positive より false-negative を優先）。
 - **データ契約**:
-  - Hot path（100fps 特徴量、12ch × 最大 60,000 フレーム SoA ＋ ユーザー側抽出スパン `user_vibrato_spans[]` / `user_scoop_spans[]`）: バイナリ / `DirectByteBuffer`（JNI 閉じ込め、プール最大 2 面 `<= 6 MiB`）→ `FloatArray` / イミュータブル DTO。
-  - Cold path（診断サマリ・設定・フィクスチャ）: `snake_case`、`schema_version: 1` JSON を維持し、`expression_advice` は既定値 `[]` の optional 配列（`message_key`, `params`, `rule_id`, `source_span`）として後方互換拡張する。`karaoke_metrics` は `rhythm_error_mean_ms` と `rhythm_abs_error_mean_ms` を分離し、`dynamics_range_db = p95 - p10` は有声・非クリップ・非 discontinuity フレーム限定で算出。
+  - Hot path（100fps 特徴量、12ch × 最大 60,000 フレーム SoA ＋ ユーザー側抽出スパン `user_vibrato_spans[]` / `user_scoop_spans[]`）: バイナリ / `DirectByteBuffer`（JNI 閉じ込め、単面再利用 `3.25 MiB`（`<= 6 MiB` 予算厳守・Mutex リース管理））→ `FloatArray` / イミュータブル DTO。
+  - Cold path（診断サマリ・設定・フィクスチャ）: `snake_case`、`schema_version: 1` JSON を維持し、`expression_advice` は既定値 `[]` の optional 配列（`message_key`, `params`, `rule_id`, `source_span`）として後方互換拡張する。`karaoke_metrics` は `rhythm_error_mean_ms`・`rhythm_abs_error_mean_ms`・`rhythm_error_sd_ms` を分離保持し、`dynamics_range_db = p95 - p10` は有声・非クリップ・非 discontinuity フレーム限定で算出。
 
 ## BD-4: 3区分診断ルールエンジン（純粋 Kotlin JVM / v1.1.0 確定）
 - **アーキテクチャ**: `DiagnosisRule` インターフェース＋コンストラクタ DI。言語非依存の `message_key` + 型付き `params` を返し、日本語コピーは `app` 層で解決する。`requires_ref: Boolean` と `ReferenceData.Absent / Present` を明示し、`baseline_source` 未確立時は `delta_*` 系ルールを `timbre_options` へ降格する。
@@ -98,7 +98,7 @@ Version: `1.1.0` (BD-3 / BD-4 / BD-5 / BD-6 Delta Revision — Frozen after 5-Pa
   - 楽曲長上限は **10分（60,000 フレーム）**（超過時はインポート拒否）。`MediaCodec` 順次デコード（VBR MP3 の `seekTo` 禁止、`KEY_PCM_ENCODING` と `ByteOrder.nativeOrder()` 検査）。
   - 後処理順: 連続 Float32 リサンプリング → 全曲相関モノラルダウンミックス → Float32 `ref_features.bin` 抽出 → ディザ＋Int16 LE 保存。
   - **バイナリ構造（Little-Endian、一括シーケンシャル読込＋末尾 CRC32 検証）**:
-    - 固定長ヘッダ（64B 以上、DD-1 で正確なバイトオフセット固定）: `magic[4]="MWRF"`, `format_version=2`, `dsp_algo_version`, `sample_rate=48000`, `frame_size=2048`, `hop_samples=480`, `window_center_offset=1024`, `layout=channel_major_soa_f32_le`, `source_type`, `frame_count` (`<= 60000`), `num_channels=12`, `valid_flags`, および可変長 4 セクションの `(offset_bytes: u32, count: u32, stride_bytes: u32)` テーブル。
+    - 固定長ヘッダ（64B 以上、DD-1 で正確なバイトオフセット固定）: `magic[4]="MWRF"`, `format_version=2`, `dsp_algo_version`, `sample_rate=48000`, `frame_size=2048`, `hop_samples=480`, `window_center_offset=1024`, `layout=channel_major_soa_f32_le`, `source_type`, `frame_count` (`<= 60000`), `num_channels=12`, `valid_flags`, および6 セクション記述子（`soa_features`, `frame_flags`, `phrase_boundaries`, `guide_notes`, `ref_vibrato_spans`, `ref_scoop_spans`）の `(offset_bytes: u32, count: u32, stride_bytes: u32)` テーブル。
     - ペイロード部: 12ch Float32 SoA → `phrase_boundaries[]`（上限 2,048）→ `guide_notes[]`（上限 8,192）→ `ref_vibrato_spans[]`（上限 2,048）→ `ref_scoop_spans[]`（上限 8,192）。すべて `static_assert` 済みパックド LE 構造体とし、`NaN/Infinity` および要素数・オフセット範囲外を検証する。
     - ファイル末尾トレーラ: `crc32: u32`（IEEE 802.3、ファイル先頭〜`crc32` 直前までの全ヘッダ＋全ペイロードを保護）。
     - 再生成規則: `format_version != 2 || dsp_algo_version != CURRENT || source_type != expected || crc32_mismatch || size_mismatch` 時は **選択曲のみのオンデマンド非同期再生成**（進捗表示・キャンセル可、診断遷移 `p95 < 250ms` SLA 計測対象外）を Int16 PCM から実行する。Int16 PCM 不在時は `ReferenceData.Absent` フォールバックまたは再分離を案内する。
@@ -106,7 +106,7 @@ Version: `1.1.0` (BD-3 / BD-4 / BD-5 / BD-6 Delta Revision — Frozen after 5-Pa
   - パス: `filesDir/miswolf/`（Auto Backup 除外）。ソロテイクは `takes/_solo/<take_id>/`、楽曲 ID は `song_id = <sha256_16bytes_hex>_<decoded_duration_ms>`（`dur_ms = floor(total_samples / 48.0)`）。
   - 書込は `staging/<job_id>/` 経由の `*.tmp -> fsync -> rename -> fsync(parent_dir)`、事前 `StatFs` 空き容量チェック。
   - ライフサイクル分離: 大容量 PCM は **グローバル LRU 512 MiB（設定で 1 GiB まで拡張可）を最優先上限** とし、その範囲内で 1 曲あたり未ピン留め 10 テイク上限を適用する。軽量解析サマリ JSON は独立保持。
-  - 4GB RAM ピーク予算: Oboe 先読みダブルバッファ `<= 2 MiB`、SoA `DirectByteBuffer` プール最大 2 面 `<= 6 MiB`、Diagnosis 波形は `100fps rms_dbfs`（`< 240 KiB`）から直接 `ImageBitmap`（`<= 2 MiB`）を生成し Int16 PCM 全量ロードを禁止する。
+  - 4GB RAM ピーク予算: Oboe 先読みダブルバッファ `<= 2 MiB`、SoA `DirectByteBuffer` 単面再利用 `3.25 MiB`（`<= 6 MiB` 予算厳守・Mutex リース管理）、Diagnosis 波形は `100fps rms_dbfs`（`< 240 KiB`）から直接 `ImageBitmap`（`<= 2 MiB`）を生成し Int16 PCM 全量ロードを禁止する。
   - **`ActiveTakeLease`**: 再生・Diagnosis 表示・`CorrectionDetail` リトライ中は参照カウントで削除を抑止し、2段階削除（`DELETING` トゥームストーン＋起動時孤児回収）で `SIGBUS` を防止。診断ログは `diag_0.log` / `diag_1.log`（512KB × 2）単一ライター＋サーキットブレーカー。
 
 ## BD-6: UI / UX 概要（詳細は `docs/DESIGN.md` v1.1.1）

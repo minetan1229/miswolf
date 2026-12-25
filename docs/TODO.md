@@ -14,7 +14,7 @@ Version: `1.1.0` (Basic Design Frozen)
 - [x] T-08: 基本設計 Freeze & 初期ガバナンス・設計ドキュメント（`awesome-design-md` 準拠 `DESIGN.md` 含む）・アイコン整備
 
 ## 詳細設計フェーズ（DD-T01〜DD-T08）
-- [ ] DD-T01 (DD-1): データ契約・`ref_features.bin` バイトレイアウト・JNI 境界・エラーコード詳細（5視点検証）
+- [x] DD-T01 (DD-1): データ契約・`ref_features.bin` バイトレイアウト・JNI 境界・エラーコード詳細（5視点検証済・v1.0.0）
 - [ ] DD-T02 (DD-2): `cpp/dsp_core` アルゴリズム・具体数式・ポリフェーズ FIR・`ctest` 合成波形テスト詳細（5視点検証）
 - [ ] DD-T03 (DD-3): `cpp/audio_engine` 論理×物理状態遷移表・SPSC/ダブルバッファ・3トラックミキサー・4フェーズ校正詳細（5視点検証）
 - [ ] DD-T04 (DD-4): `core-domain` 全診断ルールカタログ・閾値・1パス `PhraseStats`・`message_key` 日本語辞書詳細（5視点検証）
