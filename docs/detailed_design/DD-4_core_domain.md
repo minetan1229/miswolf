@@ -172,7 +172,7 @@ Version: `1.0.0` (5-Panel Audited; Based on `docs/BASIC_DESIGN.md` v1.1.0, `DD-1
 
 ## 7. `message_key` 日本語コピー辞書 & `params` 1:1 契約表（ゼロ絵文字・ゼロお世辞・観測事実ベース）
 
-全 `ParamValue.Num` は小数点以下 1 桁丸め（`HALF_UP`、`ref_duration_sec` 等秒数は小数 2 桁）、符号規約は「正 = 高い/遅い/増加、負 = 低い/早い/低下」に統一し、`DD-1` §5.1 と 1:1 一致させる。
+全 `ParamValue.Num` は小数点以下 1 桁丸め（`HALF_UP`、`duration_sec` 等秒数は小数 2 桁）、符号規約は「正 = 高い/遅い/増加、負 = 低い/早い/低下」に統一し、`DD-1` §5.1 と 1:1 一致させる。
 
 | `message_key` | 区分 | `params` 契約（キー: `ParamValue` 型 / 算出式） | 日本語コピーテンプレート |
 | :--- | :---: | :--- | :--- |
