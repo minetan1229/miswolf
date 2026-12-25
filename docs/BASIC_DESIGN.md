@@ -38,7 +38,7 @@ Version: `1.1.0` (BD-3 / BD-4 / BD-5 / BD-6 Delta Revision — Frozen after 5-Pa
   - `h1_h2_db`: ピッチ同期 DFT、中音域定常母音（150–350Hz）限定。分離ボーカル上および高音域では除外。
   - `singer_core_ratio_db`: 有声母音の 2.5–4kHz パワー比（`10 * log10`）、ベースライン相対差分のみ使用。
   - `jitter_pct` / `shimmer_pct`: 定常ロングトーン `>= 200ms` 限定（4–8Hz ビブラート除外）、`agc_suspected` 時は無効化、分離ボーカルとの非対称比較を禁止しユーザー自己基準で評価。
-  - `octave_shift`: `f0_user > 0 && f0_ref > 0` かつ有限値の有声共通フレーム限定で `diff_st = 12 * log2(f0_user / f0_ref)` が `±11..±13` 半音以内かつ分散減少で認定。認定時は `f0_user_aligned = f0_user_midi - 12 * shift_octaves` を `±35 cent` 一致判定および診断比較へ適用する。
+  - `octave_shift`: `f0_user > 0 && f0_ref > 0` かつ有限値の有声共通フレーム限定で `diff_st = 12 * log2(f0_user / f0_ref)` が `±11..±13` 半音以内かつ分散減少で認定。認定時は `f0_user_aligned = f0_user_midi - tuning_offset_cent / 100.0 + 12 * octave_shift`（DD-1/DD-2 正本符号） を `±35 cent` 一致判定および診断比較へ適用する。
   - `rhythm_cross_corr`: 100fps オンセット/RMS 包絡の相互相関（`±25 lags = ±250ms`）＋放物線補間、`|best_lag| == 25` 飽和フラグ付き。
 - **ノート区間・表現ニュアンス抽出（`cpp/dsp_core` SSOT・追加 FFT / ML なし・厳密 `O(N)`）**:
   - **2 系列分離（ビブラート・しゃくり分断防止）**: 離散ガイドノートの骨格分割は「一時的な移動中央値平滑化 F0（奇数固定窓 `W = 15` フレーム = 150ms、`voiced_mask == true` のみ参照、`O(N)`）」に対して行い、ビブラートおよびしゃくり検出は **非平滑化の生 100fps Viterbi F0** に対して行う。原曲・ユーザー歌唱の双方で同じ C++ 関数を通す。
