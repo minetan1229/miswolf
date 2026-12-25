@@ -1,5 +1,5 @@
 ---
-version: 1.1.1
+version: 1.1.2
 name: miswolf-design-system
 inspiredBy: "Meta Design System (Deep Slate #1C2B33 + Scarce Meta Blue #0467DF) + Android 15 Edge-to-Edge (Pixel 9a 412dp)"
 description: "A calm, WCAG 2.1 AA compliant pocket-instrument singing practice UI on pure white canvas ({colors.canvas}) and quiet cool-grey surface ({colors.surface}), anchored by Meta Deep Slate ink ({colors.ink}) with scarce Meta Blue ({colors.brand}). Zero boxed header bars, WindowInsets-driven top breathing clearance below punch-hole cameras, confident typographic scale contrast, and a 60–120fps zero-allocation dark karaoke stage ({colors.stage-bg}) with CVD-safe dual encoding."
@@ -108,7 +108,7 @@ icons:
   sizes: [20dp, 22dp, 24dp]
 ---
 
-# DESIGN.md — miswolf Design System (v1.1.1)
+# DESIGN.md — miswolf Design System (v1.1.2)
 
 ## 1. Overview & Philosophy
 `miswolf` は「歌がうまく聞こえる」ための完全オンデバイス Android 歌唱練習アプリである。UI クロームは一歩引き、主役である正解音程バー・自分の声の軌跡・診断の 1 アクションだけが明確に浮かび上がる設計とする。
@@ -130,7 +130,7 @@ icons:
 ### Karaoke Pitch Stage & Color-Vision Deficiency (CVD) Safeguards
 - **Stage Background (`#101820`)**: Sing 画面の音程モニター専用暗色キャンバス。
 - **Reference Guide Bar (`#2B3E52` fill / `#6E8FAE` stroke)**: 1 フレーズ（4〜8 秒クランプ）全体の正解音程バー（`360dp` 幅でも短音バーの最小描画幅 `>= 6dp` を保証）。
-- **Matched Pitch Fill (`#FBBF24` gold) + White Voice Line (`#FFFFFF`, 暗色縁取り併用)**: ビブラート中心線（250ms 移動中央値）と楽曲チューニング補正後 `median_midi_f32`（`octave_shift` 時は `±12` 半音折りたたみ）の偏差が `<= ±35 cent` の区間のみ、ゴールドのソリッド塗りつぶし＋白縁取りで描画する（ビブラート中の山・谷で赤と高速明滅させない）。
+- **Matched Pitch Fill (`#FBBF24` gold) + White Voice Line (`#FFFFFF`, 暗色縁取り併用)**: ビブラート中心線（250ms 移動中央値）と A4=440Hz 未補正 `median_midi_f32`（比較時に 1 回のみ `- tuning_offset_cent / 100.0` 適用、`octave_shift` 時は `±12` 半音折りたたみ）の偏差が `<= ±35 cent` の区間のみ、ゴールドのソリッド塗りつぶし＋白縁取りで描画する（ビブラート中の山・谷で赤と高速明滅させない）。
 - **Off-Pitch Trace (`#F87171` coral red + 破線/上下方向マーカー)**: 2 型・3 型色覚ではゴールドと赤の色差が接近するため、外れた区間は**色＋形状（破線およびバー上下端の方向ドット/三角マーカー）**の二重符号化で高低を一目で判別可能にする。
 - **Original-Singer Nuance Markers (`#93C5FD`)**: 原曲ボーカルの高信頼ビブラート区間（細い正弦波パス）およびしゃくり（入りの上昇弧パス）を、ゴールド塗りと重ならないよう**ガイドバーの外側（上・左下）へオフセットした Canvas ベクターパス／専用 VectorDrawable XML** で描画する（Unicode 記号文字リテラル `〜`/`⤴` の直接描画は禁止）。任意 ON/OFF 切替可・加点強制なし。
 

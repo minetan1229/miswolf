@@ -1,7 +1,7 @@
 # DD-2: `cpp/dsp_core` アルゴリズム・具体数式・ポリフェーズ FIR・`ctest` 合成波形テスト詳細設計
 
 Target Repository Path: `docs/detailed_design/DD-2_dsp_core.md`
-Version: `1.0.0` (5-Panel Audited — Based on `docs/BASIC_DESIGN.md` v1.1.0, `DD-1` v1.0.0 & `.agents/rules.md` v1.1.0)
+Version: `1.1.0` (Frozen — Cross-Block 5-Panel Audited — Based on `docs/BASIC_DESIGN.md` v1.1.1, `DD-1` v1.1.0 & `.agents/rules.md` v1.1.0)
 
 ## 1. モジュール責務・ライセンス・決定性・実行モデル
 
@@ -97,6 +97,10 @@ Version: `1.0.0` (5-Panel Audited — Based on `docs/BASIC_DESIGN.md` v1.1.0, `D
     - `44.1k -> 48k`（`L = 160, M = 147`）: 総タップ `160 * 65 = 10,400`（`40.6 KiB`）、`22,050 Hz` 減衰 `>= 85 dB`。
     - `48k -> 44.1k`（`L = 147, M = 160`）: 総タップ `147 * 65 = 9,555`（`37.3 KiB`）、`22,050 Hz` 減衰 `>= 85 dB`。
   - 群遅延補償: 初期位相アキュムレータ `phase_init` をフィルタ中心 `(N - 1) / 2` に厳密整合させ、入出力間の群遅延誤差を `<= 0.5` サンプル（実質ゼロ遅延）に抑える。線形補間は禁止。
+- **相関モノラルダウンミックス（ステレオ → モノラル SSOT）**:
+  - 分離出力 44.1kHz ステレオ全フレームにわたり `double` で `sum_ll += L * L`, `sum_rr += R * R`, `sum_lr += L * R` をオンライン累積する。
+  - 全曲確定相関係数: `corr_lr = (sum_ll <= 1e-12 || sum_rr <= 1e-12) ? 1.0 : clamp(sum_lr / sqrt(sum_ll * sum_rr), -1.0, 1.0)`。
+  - ダウンミックス分岐: `corr_lr >= -0.25` なら `0.5f * (L + R)`、`corr_lr < -0.25`（逆相ステレオステム）なら位相打ち消し防止のためエネルギー優位チャネル `(sum_ll >= sum_rr) ? L : R` を採用する。
 - **`umxhq` 位相・遅延整合減算（`htdemucs` は `no_vocals` 直接使用のためスキップ）**:
   - 48,000 サンプル（1s）チャンクに前後 `>= 64` サンプルのハローおよび境界 `1,024` サンプルの Hann クロスフェード（OLA）を適用し、チャンク境界クリックを防止する。
   - 遅延推定 `d_hat`: チャンク先頭 `8,192` サンプルの FFT 相互相関（`±64` ラグ抽出、`~0.5 MFLOPs/s` で総計算量 1/20 以下）＋放物線補間による **サブサンプル遅延 `d_hat`** を算出し、3 次 Lagrange 補間で `v(n - d_hat)` を生成する。
@@ -117,3 +121,4 @@ Version: `1.0.0` (5-Panel Audited — Based on `docs/BASIC_DESIGN.md` v1.1.0, `D
 10. `test_tsan_spsc_and_parallel_extractor`: SPSC ロックフリーリングバッファ（Producer/Consumer 2 スレッド負荷）および `OfflineFeatureExtractor` 2 並列ジョブの `TSan` データ競合ゼロを検証。
 11. `test_rt_zero_alloc`（非サニタイザ専用ターゲット）: `RealtimePitchTracker::process_frame` 中の `operator new` / `malloc` フック呼び出し回数 `== 0`。
 12. `test_ref_features_v2_golden_roundtrip`: 合成 10 秒メロディから生成した `format_version = 2` バイナリのヘッダ・整数・フラグ完全一致および浮動小数点 `eps` 一致（`-ffp-contract=off`）。
+13. `test_correlation_mono_downmix`: 同相（`corr_lr ≈ +1.0` → `0.5*(L+R)`）、逆相（`L = -R`, `corr_lr < -0.25` → 位相打ち消しなし優位チャネル採用）、および無音ゼロエネルギー（`sum_ll <= 1e-12` → `corr_lr = 1.0`, NaN ゼロ）を検証。

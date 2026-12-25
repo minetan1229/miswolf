@@ -1,7 +1,7 @@
 # DD-1: データ契約・`ref_features.bin` バイトレイアウト・JNI 境界・エラーコード詳細設計
 
 Target Repository Path: `docs/detailed_design/DD-1_contracts_and_jni.md`
-Version: `1.0.0` (5-Panel Audited — Based on `docs/BASIC_DESIGN.md` v1.1.0 & `.agents/rules.md` v1.1.0)
+Version: `1.1.0` (Frozen — Cross-Block 5-Panel Audited — Based on `docs/BASIC_DESIGN.md` v1.1.1 & `.agents/rules.md` v1.1.0)
 
 ## 1. 共通規約（数値・エンディアン・時間軸・チューニング・特殊値）
 
@@ -132,6 +132,7 @@ C++ ヘッダ必須 `static_assert`:
 ### 4.1 ABI・ビルド・JNI 安全契約
 - **ABI / 16KB ページサイズ**: 対象 ABI は `arm64-v8a` および `x86_64`（NDK `>= r28`）。全 `.so` に `-Wl,-z,max-page-size=16384`、APK は `extractNativeLibs=false` + 16KB `zipalign` を適用し、CI で `llvm-readelf -l` 検証を行う。
 - **ハンドル安全（UAF / 二重解放防止）**: C++ 側で世代付き `uint64_t` ハンドルテーブル（`std::mutex` + `std::unordered_map<uint64_t, std::shared_ptr<AudioEngineSession>>`）を管理する。実行中の他スレッドが `shared_ptr` を保持している間は実体を破棄せず、`0L` や破棄済みハンドルに対しては `MW_ERR_INVALID_STATE` (`-102`) を返す。
+- **ジョブレジストリ & Lost-Cancel トゥームストーン**: オフライン系 `jobId` は単調増加・非再利用の正整数（`0L` は不正引数 `MW_ERR_INVALID_ARG (-101)`）とし、有界な `std::mutex` 保護 `JobRegistry` で `cancel_flag` / `progress_pct` を管理する。ジョブ開始前に `nativeCancelJob(jobId)` が呼ばれた場合はトゥームストーンを記録し、ジョブ入口で即座に `MW_ERR_CANCELLED (-105)` を返す（Lost-Cancel 防止）。`nativeGetJobProgress(jobId)` は未知/掃除済み ID に対し `-1`、完了時に `100` を返す。
 - **例外・Null・UTF-8 パス安全**: 全 JNI 入口は `try { ... } catch (...) { return MW_ERR_INTERNAL; }` で囲み C++ 例外を JVM へ漏らさない。すべてのポインタ・配列長（`GetArrayLength`）・`DirectByteBuffer`（`GetDirectBufferAddress != nullptr`, `GetDirectBufferCapacity >= required`）を入口で検証する。`String` パスは Modified UTF-8 回避のため `GetStringChars`（UTF-16）から標準 UTF-8 へ RAII 変換する（アプリ内部パス自体は ASCII `filesDir/miswolf/` + hex ID 固定）。
 - **`DirectByteBuffer` プール所有権**: `app` 層が単面 `3.25 MiB`（`3,407,872 B`）の再利用 `DirectByteBuffer` を `Mutex` 付き Lease で管理する。`ref_features.bin` ロードと `user_take` 抽出は直列化し、`RefFeaturesBinaryParser` のデコード完了（純粋 Kotlin `ExtractedFeaturesDto` 生成完了）まで返却を禁止する。C++ は常にバッファ先頭（offset `0`）から書き込み、Kotlin 側で `buf.order(ByteOrder.LITTLE_ENDIAN).position(0).limit(writtenBytes)` とする。
 
@@ -162,15 +163,16 @@ C++ ヘッダ必須 `static_assert`:
 
 1. **ライフサイクル・校正・非同期イベント**
    - `nativeCreate(sampleRateHint: Int): Long`（世代付きハンドル返却、`0L` で失敗）
-   - `nativeDestroy(handle: Long): Unit`
+   - `nativeDestroy(handle: Long): Unit`（`@WorkerThread`）
    - `nativeApplyCalibration(handle: Long, noiseFloorDbfs: Float, latencyOffsetSamples: Long): Int`（`noiseFloorDbfs in [-120.0, 0.0]`, `latencyOffsetSamples in [-48000, +48000]`）
    - `nativeRunCalibrationPhase(handle: Long, phase: Int, outMetrics: FloatArray): Int`（`@WorkerThread`, `outMetrics.size >= 11`）
      - `phase`: `1 = SILENCE_NOISE_FLOOR`, `2 = LATENCY_LOOPBACK`, `3 = CHEST_BASELINE`, `4 = FALSETTO_BASELINE`
      - `outMetrics[0..10]`: `[0]=noise_floor_dbfs, [1]=floor_clamp_ratio, [2]=latency_offset_samples_f32, [3]=f0_median_midi, [4]=hnr_median_db, [5]=cpp_median_db, [6]=h1_h2_median_db, [7]=rms_median_dbfs, [8]=f0_p10_midi, [9]=f0_p90_midi, [10]=voiced_duration_ms`（各フェーズ未使用項目は `0.0f`）
-   - `nativePollEngineEvent(handle: Long, outEvent: IntArray): Int`（非ブロッキング、`outEvent.size >= 1`、`1` = イベント取得・`outEvent[0]` に `MW_ERR_AUDIO_DISCONNECTED` 等の `mw_status_t`、`0` = イベントなし）
+   - `nativeStartMetronomePreview(handle: Long, bpm: Float): Int`（`bpm in [40.0f, 240.0f]`、Phase 2 `-205` フォールバック時の手動メトロノームスライダー用クリック音送出。`Calibrating` の `MANUAL_LATENCY_PREVIEW` サブフェーズで Oboe 出力を起動し、`nativeStopAndFinalize` で停止する）
+   - `nativePollEngineEvent(handle: Long, outEvent: IntArray): Int`（非ブロッキング、`outEvent.size >= 1`、`1` = イベント取得・`outEvent[0]` に `MW_ERR_AUDIO_DISCONNECTED` 等の `mw_status_t`、`0` = イベントなし、`< 0` = `mw_status_t`［`MW_ERR_BUFFER_TOO_SMALL` / `MW_ERR_INVALID_STATE`］）
 2. **録音・再生・3トラックミキサー**
    - `nativeStartSolo(handle: Long, outUserPcmPath: String): Int`
-   - `nativeStartKaraoke(handle: Long, instPcmPath: String, refVocalPcmPath: String, outUserPcmPath: String, startMediaFrame: Long): Int`（`startMediaFrame >= 0`）
+   - `nativeStartKaraoke(handle: Long, instPcmPath: String, refVocalPcmPath: String, outUserPcmPath: String, startMediaFrame: Long): Int`（`startMediaFrame >= 0`、`refVocalPcmPath` は空文字可）
    - `nativeStopAndFinalize(handle: Long, outCounts: LongArray, outRatios: FloatArray): Int`（`@WorkerThread`）
      - `outCounts.size >= 4`: `[0]=recorded_samples, [1]=discontinuity_samples (48kHz samples), [2]=non_finite_count, [3]=voiced_duration_ms`
      - `outRatios.size >= 6`: `[0]=raw_clip_ratio, [1]=clip_ratio_voiced, [2]=agc_suspected (0.0f/1.0f), [3]=hpf_suspected (0.0f/1.0f), [4]=noise_floor_dbfs, [5]=floor_clamp_ratio`
@@ -188,10 +190,10 @@ C++ ヘッダ必須 `static_assert`:
    - `nativeBuildRefFeaturesBin(jobId: Long, vocalPcmPath: String, sampleFormat: Int, sourceType: Int, outBinPath: String): Int`
      - `sampleFormat`: `1 = PCM_I16_LE`（オンデマンド再生成用）, `2 = PCM_F32_LE`。`sourceType` は `{1, 2}` のみ許可（その他は `MW_ERR_INVALID_ARG`）。`*.tmp` へ書き出し→`fsync`→アトミック `rename` を行う。キャンセル検知時は一時ファイルを削除し `MW_ERR_CANCELLED` (`-105`) を返す。
    - `nativeFinalizeSeparatedStems(jobId: Long, orig44kPath: String?, vocals44kPath: String, noVocals44kPath: String?, sourceType: Int, corrLr: Double, outDirPath: String, outTotalSamples48k: LongArray): Int`
-     - `44.1kHz -> 48kHz` 連続ポリフェーズ FIR リサンプリング・相関モノラルダウンミックス・`umxhq` 位相整合減算＋`-1 dBFS` リミッター・Float32 からの `ref_features.bin` 生成・TPDF ディザ＋`48kHz mono Int16 LE`（`ref_vocal.pcm`, `inst.pcm`）書出を 1 秒ストリーミングチャンクで完結する（`nativeCancelJob` 対応）。
-   - `nativeCancelJob(jobId: Long): Unit` / `nativeGetJobProgress(jobId: Long): Int`（`0..100`、`std::atomic` 参照、Java コールバック不使用）
-   - `nativeExtractUserTakeFeatures(jobId: Long, userPcmPath: String, noiseFloorDbfs: Float, agcSuspected: Boolean, outDirectBuf: ByteBuffer, outWrittenBytes: IntArray): Int`
-     - `source_type = 3 (user_take)` で `outDirectBuf`（`3.25 MiB` 再利用バッファ、`isDirect == true` 必須、`outWrittenBytes.size >= 1`）へ直接シリアライズする。
+     - `outTotalSamples48k.size >= 1` 必須（不足時 `MW_ERR_BUFFER_TOO_SMALL (-103)`）。`44.1kHz -> 48kHz` 連続ポリフェーズ FIR リサンプリング・相関モノラルダウンミックス・`umxhq` 位相整合減算＋`-1 dBFS` リミッター・Float32 からの `ref_features.bin` 生成・TPDF ディザ＋`48kHz mono Int16 LE`（`ref_vocal.pcm`, `inst.pcm`）書出を 1 秒ストリーミングチャンクで完結する（`nativeCancelJob` 対応）。
+   - `nativeCancelJob(jobId: Long): Unit` / `nativeGetJobProgress(jobId: Long): Int`（`0..100`、未知 ID は `-1`、`std::atomic` 参照、Java コールバック不使用）
+   - `nativeExtractUserTakeFeatures(handle: Long, jobId: Long, userPcmPath: String, noiseFloorDbfs: Float, agcSuspected: Boolean, outDirectBuf: ByteBuffer, outWrittenBytes: IntArray): Int`
+     - `handle`（過去テイク再解析等のオフライン専用フォールバック時は `0L` 許可）経由で `AudioEngineSession` の `shared_ptr`＋`mutex` 下から凍結済み `PendingTakeAccumulator` を安全にムーブ取得し（`Start*`/`nativeDestroy` との UAF 防止）、`source_type = 3 (user_take)` で `outDirectBuf`（`3.25 MiB` 再利用バッファ、`isDirect == true` 必須、`outWrittenBytes.size >= 1`）へ直接シリアライズする。
 
 ## 5. Cold Path JSON 契約（`schema_version = 1`, `snake_case`）
 
@@ -224,6 +226,7 @@ C++ ヘッダ必須 `static_assert`:
   "tier0_status": "pass",
   "tier0_warnings": [],
   "octave_shift": 0,
+  "take_start_media_frame": 0,
   "solo_metrics": {
     "voiced_duration_ms": 184200,
     "pitch_stability_score": 82.4,
@@ -282,7 +285,9 @@ C++ ヘッダ必須 `static_assert`:
 ```
 
 - `song_id` および `karaoke_metrics` は `mode == "solo"` 時に `null`（省略）。
+- `take_start_media_frame: Long = 0L`（既定値 `0L` で後方互換維持）は A/B ループ再試行テイク（`loopStartMs > 0`）の楽曲原点オフセット（48kHz サンプル数）を永続化し、`DD-4` の区間アライメントおよび `Growth -> Compare` 再生同期に用いる。
 - `expression_advice` の既定値は `[]`（`schema_version: 1` 後方互換維持）。`source_span` は原曲側の参照区間を表す。スコア算出・`priority_issues` ソートには一切関与しない。
+- **`SuppressedNoteDto`（`suppressed_notes[]` 要素スキーマ）**: `@SerialName("snake_case")` の 3 フィールド `rule_id: String`, `message_key: String`, `params: Map<String, ParamValue>` で構成する（例: `{ "rule_id": "PIT_HIGH_FLAT", "message_key": "suppress.strain_root_cause", "params": { "primary_rule_id": "VOC_STRAIN_HIGH" } }`）。
 
 ### 5.2 `CalibrationProfileDto` / `VoiceBaselineDto` / `ModelManifestDto`
 - `VoiceBaselineDto`: `f0_median_midi: Float`, `f0_p10_midi: Float`, `f0_p90_midi: Float`, `hnr_median_db: Float`, `cpp_median_db: Float`, `h1_h2_median_db: Float?`, `rms_median_dbfs: Float`, `voiced_duration_ms: Long`（裏声ベースライン時は `h1_h2_median_db = null`）。
@@ -297,7 +302,7 @@ C++ ヘッダ必須 `static_assert`:
 2. `contracts/v1/fixtures/diagnosis_karaoke_v1_compat.json`: `expression_advice` キーを省略した旧 `schema_version: 1` JSON が既定値 `[]` で安全にデコードされる後方互換テスト。
 3. `contracts/v1/fixtures/diagnosis_solo_pass.json`: `song_id = null`, `karaoke_metrics = null`, `expression_advice = []`。
 4. `contracts/v1/fixtures/diagnosis_tier0_reject.json`: `tier0_status = "reject"`, 全 3 区分空。
-5. `contracts/v1/fixtures/diagnosis_safety_suppress.json`: `VOC_FALSETTO_PUSH` (`is_vocal_safety_load = true`) 発火により `expression_advice = []` が強制抑止されるケース。
+5. `contracts/v1/fixtures/diagnosis_safety_suppress.json`: `VOC_FALSETTO_PUSH` (`is_vocal_safety_load = true`) 発火により `expression_advice = []` が強制抑止され、かつ非空の `suppressed_notes`（`SuppressedNoteDto` 契約検証用）を含むケース。
 6. `contracts/v1/fixtures/calibration_profile_v1.json` & `model_manifest_umxhq.json`: `CalibrationProfileDto` / `ModelManifestDto` の正常系および不正ライセンス・`NaN` 拒否テスト。
 7. `contracts/v1/golden/ref_features_v2.bin` + `ref_features_v2_expected.json`:
    - **(a) バイナリデコード完全一致テスト**: コミット済み `ref_features_v2.bin` を `core-domain` の `RefFeaturesBinaryParser` で読み取り、全 12ch・`frame_flags`・`guide_notes`・`vibrato_spans`・`scoop_spans`・`crc32` がビット完全一致することを検証。

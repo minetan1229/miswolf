@@ -1,7 +1,7 @@
 # DD-3: `cpp/audio_engine` 論理×物理状態遷移表・SPSC/ダブルバッファ・3トラックミキサー・4フェーズ校正詳細設計
 
 Target Repository Path: `docs/detailed_design/DD-3_audio_engine.md`
-Version: `1.0.0` (5-Panel Audited — Based on `docs/BASIC_DESIGN.md` v1.1.0, `DD-1` v1.0.0 & `DD-2` v1.0.0)
+Version: `1.1.0` (Frozen — Cross-Block 5-Panel Audited — Based on `docs/BASIC_DESIGN.md` v1.1.1, `DD-1` v1.1.0 & `DD-2` v1.1.0)
 
 ## 1. スレッドモデル・Oboe 経路・リアルタイム不変条件
 
@@ -34,7 +34,7 @@ Version: `1.0.0` (5-Panel Audited — Based on `docs/BASIC_DESIGN.md` v1.1.0, `D
 | 現在 `LogicalState` | 入力コマンド / イベント | 許可条件 (`PhysicalState`) | 次 `LogicalState` / `PhysicalState` | 実行アクション |
 | :--- | :--- | :--- | :--- | :--- |
 | `Idle` | `ApplyCalibration` | `Closed` | `Idle` / `Closed` | `noise_floor_dbfs`, `latency_offset_samples` 更新 |
-| `Idle` | `StartCalibration(phase)` | `Closed` | `Calibrating` / `Opening -> Started` | 必要ストリーム起動（Phase 1/3/4: In, Phase 2: FullDuplex） |
+| `Idle` | `StartCalibration(phase)` / `StartMetronomePreview(bpm)` | `Closed` | `Calibrating` / `Opening -> Started` | 必要ストリーム起動（Phase 1/3/4: In, Phase 2: FullDuplex, `MANUAL_LATENCY_PREVIEW`: Out クリック送出） |
 | `Idle` | `StartSolo` | `Closed` | `RecordingSolo` / `Opening -> Started` | In 起動・`PendingTakeAccumulator` 初期化・`user.pcm` 作成 |
 | `Idle` | `StartKaraoke` | `Closed` | `RecordingWithTrack` / `Opening -> Started` | FullDuplex 起動・`PendingTakeAccumulator` 初期化・`user.pcm` 作成・ダブルバッファ初期充填（`refVocalPcmPath` 空文字可） |
 | `Idle` | `StartCompare` | `Closed` | `Comparing` / `Opening -> Started` | Out 起動・3 トラックダブルバッファ初期充填 |
@@ -44,7 +44,7 @@ Version: `1.0.0` (5-Panel Audited — Based on `docs/BASIC_DESIGN.md` v1.1.0, `D
 | `Comparing` | `SetCompareMix` / `Seek(epoch)` | `Started` | `Comparing` / `Started` | 目標ゲイン更新 / 最新 `seek_epoch` 集約＋高速 2 段階プライム＋8ms フェード |
 | `Comparing` | `StopAndFinalize` / `EOF` | `Started` / `Disconnected` | `Stopping -> Idle` / `Closed` | Out 停止・クローズ |
 | 任意アクティブ状態 | Oboe `ErrorDisconnected` | `Opening` / `Started` / `Stopping` / `Disconnected` | `Stopping -> Idle` / `Closed` | 既停止中なら冪等 no-op。録音中なら部分 PCM `fsync`＋`last_finalized_stats` 保持。`EngineEventQueue` へ `MW_ERR_AUDIO_DISCONNECTED (-202)` 投入 |
-| 任意アクティブ状態 | `AudioFocusLost` / `BecomingNoisy` / `IOFailed` / `ZeroSilence` | `Opening` / `Started` | `Stopping -> Idle` / `Closed` | 安全停止・録音中なら部分確定保持・該当コード（`-203` / `-401` / `-204`）を `EngineEventQueue` へ投入 |
+| 任意アクティブ状態 | `AudioFocusLost` / `BecomingNoisy` / `IOFailed` / `ZeroSilence` | `Opening` / `Started` | `Stopping -> Idle` / `Closed` | 安全停止・録音中なら部分確定保持・該当コード（`-203` / `-202` / `-401` / `-204`、`BecomingNoisy` は `MW_ERR_AUDIO_DISCONNECTED (-202)` へ明示マッピング）を `EngineEventQueue` へ投入 |
 | 上記以外すべて | 任意の不正コマンド | 任意 | 変化なし | `MW_ERR_INVALID_STATE (-102)` 返却 |
 
 - **`nativeDestroy` デッドロック防止手順**: (1) ハンドルテーブル `mutex` 下で `map.extract(handle)` → **即アンロック** → (2) ロック外で冪等 `session->shutdown()`（`atomic<bool> shutdown_started`）→ (3) 新規コマンド停止 → Oboe `requestStop()/close()` → 残存同期コマンド `-102` 応答 → `ControlThread::join()` → `DspWorkerThread::join()` → `IoThread::join()` → RAII `UniqueFd` クローズ（`~AudioEngineSession()` 内での暗黙 `join()` 禁止）。
@@ -67,7 +67,7 @@ Version: `1.0.0` (5-Panel Audited — Based on `docs/BASIC_DESIGN.md` v1.1.0, `D
 
 ### 4.1 録音 SPSC リングバッファ（RT 入力 → `DspWorkerThread`）
 - 容量: `65,536` サンプル（`2^16`、`I16` モノラル = **`128 KiB`**、48kHz 時 `1.365s` / 44.1kHz 時 `1.486s`）。`alignas(64)` の `write_pos` / `read_pos`（`acquire`/`release`、`index & 65535` マスク＋終端跨ぎ 2 分割 `memcpy`）。
-- **オーバーラン（xrun）の位置厳密保持**: RT 側が空き不足を検知した場合、直前書き込み位置 `write_pos` と欠落ネイティブサンプル数を対応付けた欠落レコード（小型固定長ロックフリーリング、同一 `release`/`acquire` 契約）へ記録する。`DspWorkerThread` は **リサンプリング前（ネイティブ SR 領域）** で該当位置にゼロ埋め無音を挿入して `PolyphaseResampler` へ通す（44.1kHz 換算の端数ドリフトをゼロ化）とともに、`MAX_TOTAL_SAMPLES = 28,800,000` 上限クランプ・`discontinuity_frames` 加算・`FLAG_DISCONTINUITY (0x10)` 付与を行う。
+- **オーバーラン（xrun）の位置厳密保持**: RT 側が空き不足を検知した場合、直前書き込み位置 `write_pos` と欠落ネイティブサンプル数を対応付けた欠落レコード（小型固定長ロックフリーリング、同一 `release`/`acquire` 契約）へ記録する。`DspWorkerThread` は **リサンプリング前（ネイティブ SR 領域）** で該当位置にゼロ埋め無音を挿入して `PolyphaseResampler` へ通す（44.1kHz 換算の端数ドリフトをゼロ化）とともに、`MAX_TOTAL_SAMPLES = 28,800,000` 上限クランプ・48kHz 換算 `discontinuity_samples += llround(dropped_native_samples * 48000.0 / sr)` 加算・`FLAG_DISCONTINUITY (0x10)` 付与を行う。
 
 ### 4.2 再生先読みダブルバッファ & 厳密メモリ予算表
 - **モノラル必須契約**: 再生 3 トラック（`inst`, `ref_vocal`, `user_vocal`）はすべて **48kHz モノラル `Int16 LE`** とする。
@@ -81,7 +81,7 @@ Version: `1.0.0` (5-Panel Audited — Based on `docs/BASIC_DESIGN.md` v1.1.0, `D
     - `user.pcm` ユーザ空間書出バッファ: `64.0 KiB`
     - `PolyphaseResampler` 係数（片方向/双方向）+ 4096pt FFT テーブル/スクラッチ: `~160.0 KiB`
     - **小計: `~1,124.5 KiB`（`1.10 MiB <= 2.0 MiB` 厳守）**
-  - **(b) 録音/オフライン解析一時領域（`BD-5` 別枠・終了即解放）**: `PendingTakeAccumulator` SoA (`2.75 MiB`) + Top-M 候補 (`3.66 MiB`) + バックポインタ (`527.3 KiB`)、および単面 `DirectByteBuffer` (`3.25 MiB`)。
+  - **(b) 録音/オフライン/校正一時領域（`BD-5` 別枠・終了即解放）**: `PendingTakeAccumulator` SoA (`2.75 MiB`) + Top-M 候補 (`3.66 MiB`) + バックポインタ (`527.3 KiB`)、単面 `DirectByteBuffer` (`3.25 MiB`)、および Phase 2 校正中のみの 65,536pt FFT 作業バッファ（`~1.0–1.5 MiB`、Phase 2 終了即解放）。
 
 ## 5. 3 トラックミキサー・ゲート付き RMS マッチング・8ms クロスフェード
 
@@ -114,7 +114,7 @@ Version: `1.0.0` (5-Panel Audited — Based on `docs/BASIC_DESIGN.md` v1.1.0, `D
 
 - **入力ソース**: `PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED == "true"` なら `InputPreset::Unprocessed`、非対応は `VoiceRecognition` / `Generic`。BT マイク（`TYPE_BLUETOOTH_SCO` / `TYPE_BLE_HEADSET` / `SR <= 16kHz`）時は `SYS_BT_MIC` 警告。
 - **`nativeStopAndFinalize` 出力全 10 項目マッピング（分母 0 時はすべて `0.0f`）**:
-  - `outCounts[0] = recorded_samples`（48kHz 整列後総サンプル数）、`[1] = discontinuity_frames`、`[2] = non_finite_count`、`[3] = voiced_duration_ms`（`IncrementalTakeAccumulator` 集計）。
+  - `outCounts[0] = recorded_samples`（48kHz 整列後総サンプル数）、`[1] = discontinuity_samples`（48kHz 換算欠落サンプル数）、`[2] = non_finite_count`、`[3] = voiced_duration_ms`（`IncrementalTakeAccumulator` 集計）。
   - `outRatios[0] = raw_clip_ratio`（**リサンプリング前**のネイティブ `I16 -> F32` 直後、フレーム `rms >= -40 dBFS` 内で `|x| >= 0.99f` の比率、ギブス現象による偽クリップを回避）。
   - `outRatios[1] = clip_ratio_voiced`（`FLAG_VOICED` フレーム内の `|x| >= 0.99f` 比率）。
   - `outRatios[2] = agc_suspected`（有声 `>= 200` フレームかつ無声ポーズ `>= 2` 箇所で、有声 RMS SD `< 1.5 dB` かつポーズ間ノイズフロア変動 `> 6.0 dB` なら `1.0f`）。
@@ -122,7 +122,7 @@ Version: `1.0.0` (5-Panel Audited — Based on `docs/BASIC_DESIGN.md` v1.1.0, `D
   - `outRatios[4] = noise_floor_dbfs`（録音内無声区間の `p10..p50` 中央値、無声不足時は校正値）、`[5] = floor_clamp_ratio`。
   - **500ms ゼロ埋め無音検知**: 連続 `24,000` サンプル以上 `x == 0.0f` 継続で `ControlThread` 経由にて安全停止し `MW_ERR_AUDIO_ZERO_SILENCE (-204)` を通知。
 - **ロックフリー・トリプルバッファ（`RealtimeFrameSnapshot` — C++17 / `TSan` 完全適合）**:
-  - Seqlock による非 atomic データ競合（UB）を排し、`alignas(64) RealtimeFrameSnapshot slots[3]` と `std::atomic<uint8_t> published_idx`（`release`/`acquire`）によるトリプルバッファを採用する（単一 Writer = `DspWorkerThread`）。`nativePollRealtimeFrame` は前回読取の `dsp_frame_seq` と一致時は `0`、更新ありは `1` をゼロアロケーションで返す。
+  - Seqlock による非 atomic データ競合（UB）および単純インデックス上書き競合を排し、`alignas(64) RealtimeFrameSnapshot slots[3]` に対し Writer 専用 `back_idx`・Reader 専用 `front_idx`・共有 `std::atomic<uint8_t> shared_idx`（上位ビット `0x80` が dirty フラグ）による **標準ロックフリー 3 スロット・トリプルバッファ**を採用する。Writer（`DspWorkerThread`）は `slots[back_idx]` へ書込後に `back_idx = shared_idx.exchange(back_idx | 0x80, std::memory_order_acq_rel) & 0x03` でスワップし、Reader（UI）は `shared_idx.load(relaxed) & 0x80` が立っている時のみ `front_idx = shared_idx.exchange(front_idx, std::memory_order_acq_rel) & 0x03` でスワップしてから `slots[front_idx]` を読む。これにより UI Reader が `> 20ms` プリエンプトされても Writer が Reader 保有スロットを上書きせず、C++17 / `TSan` 完全無競合を保証する。`nativePollRealtimeFrame` は更新なし時 `0`、新規取得時 `1` をゼロアロケーションで返す。
 - **`EngineEventQueue`**: `ControlThread` 単一 Producer 専用の 16 スロットリング（`std::mutex` 保護、非 RT のみアクセス）から `nativePollEngineEvent` へ通知する。
 
 ## 8. 検証計画（Linux `ctest` + Android 実機定量ゲート）
@@ -131,7 +131,8 @@ Version: `1.0.0` (5-Panel Audited — Based on `docs/BASIC_DESIGN.md` v1.1.0, `D
    - `test_state_machine_and_shutdown`: 全論理×物理遷移・不正遷移 `-102`・`Opening` 失敗ロールバック・二重 `ErrorDisconnected` 冪等性・自動停止直後の冪等 `StopAndFinalize`・同時 `nativeDestroy` デッドロック非発生。
    - `test_spsc_and_triple_buffer_tsan`: SPSC オーバーラン位置保持ゼロ埋め＋トリプルバッファ並行読み書きの `TSan` 競合ゼロ。
    - `test_mixer_seek_and_crossfade`: `seek_epoch` 集約・2 段階高速プライム・equal-power シーク補間・`-45 dBFS` ゲート付き RMS マッチング・`lrSplit` で `instWeight = 0` ミュート確認。
-   - `test_calibration_and_tier0_guards`: GCC-PHAT 遅延計測（正常/低 SNR `-205`）・Phase 1/3/4 `outMetrics[0..10]`・`raw_clip_ratio` / `agc_suspected` / `hpf_suspected` / `-204` ゼロ無音検知。
+   - `test_calibration_and_tier0_guards`: GCC-PHAT 遅延計測（正常/低 SNR `-205`）・Phase 1/3/4 `outMetrics[0..10]`・`discontinuity_samples` 48kHz 換算（`2400`/`9600` 境界）・`raw_clip_ratio` / `agc_suspected` / `hpf_suspected` / `-204` ゼロ無音検知。
+   - `test_jni_boundaries_and_cancel`: JNI 出力配列長不足（`-103`）・`jobId == 0L`（`-101`）・Lost-Cancel トゥームストーン（`-105`）・`nativeExtractUserTakeFeatures` の `handle` 経由 `PendingTakeAccumulator` 安全ムーブ取得を検証。
 2. **Android 実機定量性能ゲート（M1 / M4）**:
    - RT コールバック実行時間 `p99 <= 1.0ms`（2〜4ms バースト予算内）、RT 内 `malloc` 0、5 分連続録音 xrun 0。
    - `DspWorkerThread` 10ms hop 処理時間（44.1kHz 入力・有声・`RecordingWithTrack` 最悪条件）`p99 <= 6.0ms`。

@@ -1,7 +1,7 @@
 # DD-5: `ml-separation` モデルマニフェスト・FGS チェックポイント・`ActiveTakeLease`・`ThermalGovernor`・排他詳細設計
 
 Target Repository Path: `docs/detailed_design/DD-5_ml_separation.md`
-Version: `1.0.0` (5-Panel Audited; Based on `docs/BASIC_DESIGN.md` v1.1.0, `DD-1` v1.0.0, `DD-2` v1.0.0 & `DD-3` v1.0.0)
+Version: `1.1.0` (Frozen — Cross-Block 5-Panel Audited; Based on `docs/BASIC_DESIGN.md` v1.1.1, `DD-1` v1.1.0, `DD-2` v1.1.0 & `DD-3` v1.1.0)
 
 ## 1. モジュール境界と依存・DI 不変条件
 
@@ -40,7 +40,7 @@ Version: `1.0.0` (5-Panel Audited; Based on `docs/BASIC_DESIGN.md` v1.1.0, `DD-1
 - **単一オーナー排他とネイティブメモリリーク防止**:
   - `OrtSessionHolder` は内部に単一 `Mutex` と `closed: AtomicBoolean` を保持し、`runChunk()` と冪等な `close()` を完全排他する（UAF / SIGSEGV 防止）。
   - 全チャンク推論ループで入力 `OnnxTensor` と出力 `OrtSession.Result` を必ず `.use {}` で即時解放し、チャンク入力・窓・出力・OLA バッファはセッション初期化時に 1 回のみ事前確保して再利用する（`umxhq` 合計 `~8.1 MiB`、`htdemucs` 合計 `~13.1 MiB`）。
-  - `ON_TRIM_MEMORY` / `ActivityManager.MemoryInfo.lowMemory == true` 受信時は即座にチェックポイント保存＋`OrtSession.close()` で安全一時停止する。
+  - `ON_TRIM_MEMORY` / `ActivityManager.MemoryInfo.lowMemory == true` 受信時は即座にチェックポイント保存＋`OrtSession.close()` で安全一時停止し、同時に `cover.webp` 用の `LruCache.evictAll()` を実行する（分離開始時にも `evictAll()` で 8 MiB のピーク RAM を事前に解放する）。
 
 ### 3.2 Tukey 窓 OLA（完全再構成 COLA・超短尺/端数長定義）
 - 入力ステレオフレーム総数 `N`（`N == 0` は `MW_ERR_INVALID_ARG` で即拒否）、チャンク長 `C = manifest.chunk_samples`、オーバーラップ `O = manifest.overlap_samples`、ホップ `H = C - O`。
@@ -56,8 +56,8 @@ Version: `1.0.0` (5-Panel Audited; Based on `docs/BASIC_DESIGN.md` v1.1.0, `DD-1
    - `htdemucs`: `availableBytes >= ceil(est_sec * 44100 * 8 * 3.6) + 128 MiB`（10 分曲で `~855 MiB`）
    - VBR MP3 等で `est_sec` が不正確な場合に備え、書込中も `ENOSPC` を `MW_ERR_IO_FAILED (-401)` として安全停止する。
 2. **`MediaCodec` 順次デコード（同期プル型・最大 2 チャンク有界バッファ）**:
-   - `MediaExtractor` で最初の `audio/` MIME トラックを選択し、`getDrmInitData() != null` または暗号化フラグ検出時は即時拒否。`finally` で `codec` / `extractor` / `ParcelFileDescriptor` を確実解放。
-   - VBR MP3 の `seekTo` 禁止。`INFO_OUTPUT_FORMAT_CHANGED` を受けるたびに `codec.outputFormat` から `KEY_SAMPLE_RATE` / `KEY_CHANNEL_COUNT` / `KEY_PCM_ENCODING`（未設定時は `ENCODING_PCM_16BIT`）を再取得し、`ENCODING_PCM_16BIT` / `ENCODING_PCM_FLOAT` を `ByteOrder.nativeOrder()` で Float32 正規化（非対応エンコーディング・3ch 以上・デコード途中の SR/チャネル変更は即時拒否、1ch は L/R 複製）。
+   - `MediaExtractor` で最初の `audio/` MIME トラックを選択し、`getDrmInitData() != null` または暗号化フラグ検出時は `MW_ERR_FORMAT_CORRUPT (-304)` で即時拒否。`finally` で `codec` / `extractor` / `ParcelFileDescriptor` を確実解放。
+   - VBR MP3 の `seekTo` 禁止。`INFO_OUTPUT_FORMAT_CHANGED` を受けるたびに `codec.outputFormat` から `KEY_SAMPLE_RATE` / `KEY_CHANNEL_COUNT` / `KEY_PCM_ENCODING`（未設定時は `ENCODING_PCM_16BIT`）を再取得し、`ENCODING_PCM_16BIT` / `ENCODING_PCM_FLOAT` を `ByteOrder.nativeOrder()` で Float32 正規化（非対応エンコーディング・3ch 以上・デコード途中の SR/チャネル変更は `MW_ERR_FORMAT_CORRUPT (-304)` で即時拒否、1ch は L/R 複製）。
    - 累計長が **10 分（`600.0` 秒）** を超えた時点で即時中止し `MW_ERR_SONG_TOO_LONG (-104)` を返す。
 3. **44.1kHz 正規化 & チャンク分離 & オンライン相関累積**:
    - 入力 SR が 44.1kHz 以外の場合は `DD-2` §7 ポリフェーズ FIR で 44.1kHz ステレオ Float32 へ変換し、`umxhq` 時は `staging/<job_id>/orig_44k.f32` にも逐次保存する。
@@ -76,18 +76,20 @@ Version: `1.0.0` (5-Panel Audited; Based on `docs/BASIC_DESIGN.md` v1.1.0, `DD-1
   - マニフェストに `FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_MEDIA_PROCESSING`、`FOREGROUND_SERVICE_DATA_SYNC`、`POST_NOTIFICATIONS`（API 33+）を宣言し、`<service android:foregroundServiceType="mediaProcessing|dataSync">` とする。
   - `ServiceCompat.startForeground()` には API 35+ で `ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING`、API 29–34 で `ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC` を渡す。
   - 6 時間/24 時間クォータ枯渇時の `ForegroundServiceStartNotAllowedException` を捕捉し、アプリ前面での再開を案内する。`POST_NOTIFICATIONS` 未許可時はアプリ内永続ミニバーを主導線とする。
-- **`Service.onTimeout(startId: Int, fgsType: Int)`（API 35+ 専用・ANR ゼロ保証）**:
-  - **進行中チャンクの完了待機を禁止**する。即時 `RunOptions.setTerminate(true)` ＋キャンセルフラグを立て、直前に確定済みの `checkpoint.json` をそのまま維持し、`stopSelf(startId)` を `< 500ms` 以内に完了する（`OrtSession.close()` はワーカースレッド終了時に非ブロッキングで解放）。API 34 以下では `onTimeout` が呼ばれないため、Task Manager 強制停止時も次回起動時に直近チェックポイントから再開する。
+- **`Service.onTimeout(startId: Int, fgsType: Int)` と `PauseReason` 分離（API 35+ 専用・ANR ゼロ保証）**:
+  - 一時停止契機を `PauseReason { USER_PAUSE, AUDIO_PREEMPT, THERMAL, TIMEOUT }` で明示分離する。
+  - `TIMEOUT` 時は **進行中チャンクの完了待機および追加 `fsync`/チェックポイント書出を禁止**し、`nativeCancelJob(jobId)` ＋ `RunOptions.setTerminate(true)` のみ実行して直前に確定済みの `checkpoint.json` をそのまま維持し、`stopSelf(startId)` を `< 500ms` 以内に完了する（`OrtSession.close()` はワーカースレッド終了時に非ブロッキング解放）。`USER_PAUSE` / `AUDIO_PREEMPT` / `THERMAL` 時のみ `finally` + `withContext(NonCancellable)` で直近チャンクをチェックポイント保存する。API 34 以下では `onTimeout` が呼ばれないため、強制停止時も次回起動時に直近チェックポイントから再開する。
 - **`SeparationCheckpointDto`（`DD-1` §5 `snake_case` JSON 準拠）**:
-  - フィールド: `schema_version = 1`, `job_id: String`, `song_id: String? = null`（ステップ 4 完了後に確定）, `model_id: String`, `model_sha256: String`, `source_type: Int`（`1` or `2`）, `input_sha256: String`, `total_frames_44k: Long`（44.1kHz ステレオフレーム数）, `chunk_samples: Int`, `overlap_samples: Int`, `completed_chunks: Int`, `total_chunks: Int`, `written_frames_44k: Long`（`8 bytes/frame`）, `vocals_tail_file: String`, `no_vocals_tail_file: String? = null`。
+  - フィールド: `schema_version = 1`, `job_id: String`, `stage: String`（`"inferring"` | `"finalizing"`）, `song_id: String? = null`（ステップ 4 完了後に確定）, `model_id: String`, `model_sha256: String`, `source_type: Int`（`1` or `2`）, `input_sha256: String`, `total_frames_44k: Long`（44.1kHz ステレオフレーム数）, `chunk_samples: Int`, `overlap_samples: Int`, `completed_chunks: Int`, `total_chunks: Int`, `written_frames_44k: Long`（`8 bytes/frame`）, `vocals_tail_file: String`, `no_vocals_tail_file: String? = null`。
 - **チェックポイント確定順序と Write Amplification 抑制**:
-  - 通常時は **5 チャンクごと（または 30 秒ごと）**、および一時停止・`ThermalGovernor` 発火時は即時に以下の固定順で確定する:
-    1. `vocals_44k.f32`（`source_type == 2` 時は `no_vocals_44k.f32` も）追記＋`fsync`
-    2. `ola_tail_vocals.bin.tmp`（および `ola_tail_no_vocals.bin.tmp`）書込＋`fsync`＋`rename`
+  - 通常時は **5 チャンクごと（または 30 秒ごと）**、全チャンク完了直前（`stage = "finalizing"` 遷移時）、および `USER_PAUSE`/`AUDIO_PREEMPT`/`THERMAL` 時は即時に以下の固定順で確定する:
+    1. `vocals_44k.f32`（`source_type == 1` 時は `orig_44k.f32`、`source_type == 2` 時は `no_vocals_44k.f32` も同時）追記＋`fsync`
+    2. `ola_tail_vocals.bin.tmp`（および `ola_tail_no_vocals.bin.tmp`）書込＋`fsync`＋`rename`（`stage == "finalizing"` 時は不要）
     3. `checkpoint.json.tmp` 書込＋`fsync`＋`rename` → `fsync(stagingDir)`
-- **再開検証と切り詰め回復**:
-  - `schema_version == 1`、`input_sha256` / `model_id` / `model_sha256` / `source_type` / `chunk_samples` / `overlap_samples` 完全一致、`0 < completed_chunks < total_chunks`、`written_frames_44k == completed_chunks * (chunk_samples - overlap_samples)`、`ola_tail_*.bin.length == overlap_samples * 8L` を検証する。
-  - `vocals_44k.f32`（および `htdemucs` 時の `no_vocals_44k.f32`）のサイズが `expected = written_frames_44k * 8L` を **超過** している場合は途中クラッシュ残骸とみなし `FileChannel.truncate(expected)` で回復する。`expected` 未満または上記不一致時は `staging/<job_id>/` を破棄してチャンク 0 から再実行する。
+- **再開検証と切り詰め回復（Step 4 再開対応）**:
+  - `schema_version == 1`、`input_sha256` / `model_id` / `model_sha256` / `source_type` / `chunk_samples` / `overlap_samples` 完全一致、`0 < completed_chunks <= total_chunks` を検証する。
+  - `stage == "finalizing"`（`completed_chunks == total_chunks`）かつ `vocals_44k.f32`（および `source_type == 1` の `orig_44k.f32` / `source_type == 2` の `no_vocals_44k.f32`）のサイズが `expected = total_frames_44k * 8L` と一致する場合は、`OrtSession` を一切開かず直接 Step 4（`nativeFinalizeSeparatedStems`）へ再開する。
+  - `stage == "inferring"`（`0 < completed_chunks < total_chunks`）時は `written_frames_44k == completed_chunks * (chunk_samples - overlap_samples)` および `ola_tail_*.bin.length == overlap_samples * 8L` を検証し、`vocals_44k.f32`（`source_type == 1` の `orig_44k.f32` / `source_type == 2` の `no_vocals_44k.f32` 含む）のサイズが `expected = written_frames_44k * 8L` を **超過** している場合は途中クラッシュ残骸とみなし `FileChannel.truncate(expected)` で回復する。`expected` 未満または上記不一致時は `staging/<job_id>/` を破棄してチャンク 0 から再実行する。
 
 ## 5. BD-2 排他制御（`AudioSeparationExclusivityCoordinator`・デッドロックフリー）
 
@@ -106,13 +108,13 @@ Version: `1.0.0` (5-Panel Audited; Based on `docs/BASIC_DESIGN.md` v1.1.0, `DD-1
 
 ## 6. 統合 `ThermalGovernor`（初期値同期・即時降格・仮想時計テスト対応）
 
-- **DI とライフサイクル**: コンストラクタで `scope: CoroutineScope` と `thermalSource: ThermalStatusSource` を注入する。`register()` 時に重複登録を防ぎつつ専用 `Executor` で `PowerManager.addThermalStatusListener` を登録し、直後に **`powerManager.currentThermalStatus` を同期取得**して初期 `ThermalLevel` を確定する。破棄時は `removeThermalStatusListener` を確実に呼ぶ。
+- **DI とライフサイクル**: `Application` スコープの単一シングルトンとして保持し、`StateFlow<ThermalLevel>` を公開する。コンストラクタで `scope: CoroutineScope` と `thermalSource: ThermalStatusSource` を注入する。`register()` 時に重複登録を防ぎつつ専用 `Executor` で `PowerManager.addThermalStatusListener` を登録し、直後に **`powerManager.currentThermalStatus` を同期取得**して初期 `ThermalLevel` を確定する。破棄時は `removeThermalStatusListener` を確実に呼ぶ。
 - **クールダウンと世代ガード**: 復帰待機はコルーチン `delay()`（`TestCoroutineScheduler` 検証可能）で行い、`transitionEpoch: Long` をインクリメントして途中再悪化時の古いタイマー確定を完全抑止する。
 
 | OS 熱ステータス | `ThermalLevel` | Canvas 制御 | 分離推論制御 | 復帰クールダウン |
 | :--- | :---: | :--- | :--- | :---: |
 | `NONE` | `NORMAL` | 端末標準（60/120fps） | 通常（XNNPACK `min(2, cores)`） | — |
-| `LIGHT` | `LIGHT` | **60fps 上限固定**（`Surface.setFrameRate` / `withFrameNanos >= 16.0ms`） | XNNPACK `1` スレッド縮退＋チャンク間 `max(250ms, 前チャンク所要時間の 20%)` 待機 | `NORMAL` 連続 `45s` |
+| `LIGHT` | `LIGHT` | **60fps 上限固定**（`Modifier.requestedFrameRate(60f)` / フォールバック `withFrameNanos >= 14.0ms`） | XNNPACK `1` スレッド縮退＋チャンク間 `max(250ms, 前チャンク所要時間の 20%)` 待機 | `NORMAL` 連続 `45s` |
 | `MODERATE` | `MODERATE` | 60fps 上限固定 | **推論一時停止**（チェックポイント保存＋`OrtSession.close()`） | `LIGHT` 以下連続 `45s` |
 | `SEVERE` / `CRITICAL` / `EMERGENCY` / `SHUTDOWN` | `SEVERE` | 60fps 上限固定 | **推論強制停止＋`OrtSession.close()` 即時解放**＋冷却案内バナー | `MODERATE` 以下連続 `60s` |
 
@@ -126,8 +128,8 @@ Version: `1.0.0` (5-Panel Audited; Based on `docs/BASIC_DESIGN.md` v1.1.0, `DD-1
 
 ### 7.2 `ActiveTakeLeaseManager` と 2 段階削除（TOCTOU ゼロ）
 - **単一 `Mutex` 排他**: `acquire(key)`、`release(key)`、および「`refCount == 0` 検証〜`deleting/<uuid>/` への原子的 `rename`」を **同一の `Mutex` 下** で直列化する（削除中キーへの `acquire` は即失敗）。参照カウントが `0` に戻ったエントリは同 `Mutex` 下でマップから除去する。
-- **冪等 `LeaseToken`**: `LeaseToken : Closeable` は `AtomicBoolean.compareAndSet(false, true)` で二重 `close()` によるアンダーフローを防止し、コルーチンキャンセル時は `withContext(NonCancellable)` で確実に解放する。カラオケ再生・Diagnosis 時は固定順 `song_id` → `take_id` で両方リースする。
-- **起動時回収**: `AudioSeparationExclusivityCoordinator` 上でアクティブでない `deleting/` 残骸と、一時停止チェックポイント不在または 7 日超経過した孤児 `staging/` を同 `Mutex` 下で回収する。
+- **冪等 `LeaseToken` とグローバルロック順序**: `LeaseToken : Closeable` は `AtomicBoolean.compareAndSet(false, true)` で二重 `close()` によるアンダーフローを防止し、コルーチンキャンセル時は `withContext(NonCancellable)` で確実に解放する。グローバル取得順を **`ActiveTakeLease(song_id)` → `ActiveTakeLease(take_id)` → `DirectByteBufferPool`** に厳密固定し、`song_id` 取得後に `take_id` 取得が失敗した場合は `try/finally` で直ちに `song_id` リースをロールバック解放する。
+- **起動時回収**: `AudioSeparationExclusivityCoordinator` 上でアクティブでない `deleting/` 残骸、一時停止チェックポイント不在または 7 日超経過した孤児 `staging/`、および `staging/<job_id>/out/*.tmp` 残骸を同 `Mutex` 下で回収する。
 
 ### 7.3 ライフサイクル分離型グローバル LRU（512 MiB 既定 / 1 GiB 拡張可）
 - **メタデータ正本**: `ext4`/`f2fs` の `atime` に依存せず、軽量 SQLite（または単一メタデータインデックス）で `last_accessed_utc`, `size_bytes`, `is_pinned` を管理し、フルディレクトリ走査は起動時バックグラウンド整合性チェックのみに限定する。
@@ -135,14 +137,14 @@ Version: `1.0.0` (5-Panel Audited; Based on `docs/BASIC_DESIGN.md` v1.1.0, `DD-1
 - **退避優先順**: (1) カラオケ 1 曲あたり未ピン留め `user.pcm` が 10 件超なら最古の未リース `user.pcm` から 2 段階削除（`takes/_solo/` は 10 件上限対象外としグローバル LRU のみ適用）→ (2) グローバル上限超過中は未リース未ピン留め `user.pcm` を古い順に削除 → (3) なお超過時は未リース未ピン留め楽曲の `inst.pcm` / `ref_vocal.pcm` / `ref_features.bin` をセットで削除（`meta.json` / `take_summary.json` 残置）。
 
 ### 7.4 `ref_features.bin` オンデマンド再生成フロー
-- `MW_ERR_CRC_MISMATCH (-301)` / `MW_ERR_VERSION_MISMATCH (-302)` / `MW_ERR_FORMAT_CORRUPT (-304)` または `meta.json`（`SongMetaDto`: `schema_version`, `song_id`, `source_type`, `model_id`, `total_samples_48k`, `duration_ms`, `input_sha256`）の `source_type` 不一致検知時に起動する（診断遷移 `p95 < 250ms` SLA 計測対象外）。
+- `MW_ERR_CRC_MISMATCH (-301)` / `MW_ERR_VERSION_MISMATCH (-302)` / `MW_ERR_NON_FINITE_DETECTED (-303)` / `MW_ERR_FORMAT_CORRUPT (-304)` または `meta.json`（`SongMetaDto`: `schema_version`, `song_id`, `source_type`, `model_id`, `total_samples_48k`, `duration_ms`, `input_sha256`）の `source_type` 不一致検知時に起動する（診断遷移 `p95 < 250ms` SLA 計測対象外）。
 - `songs/<song_id>/ref_vocal.pcm` が存在する場合、`ActiveTakeLease(song_id)` を保持して進捗・キャンセル可能な非同期ジョブで `nativeBuildRefFeaturesBin(jobId, refVocalPcmPath, sampleFormat = PCM_I16_LE, sourceType = meta.sourceType, outBinPath)` を実行する。
 - `ref_vocal.pcm` が LRU 退避済みで不在の場合は、ソロ相当の `ReferenceData.Absent` へフォールバックするか、ユーザーへ再分離を案内する。
 
 ## 8. 例外ハンドリング契約とテスト・検証スイート
 
 ### 8.1 例外マッピング（握りつぶし禁止）
-- `CancellationException`: **必ず再送出**（一時停止チェックポイント保存・`OrtSession.close()` は `finally` + `withContext(NonCancellable)`）。
+- `CancellationException`: **必ず再送出**（`PauseReason != TIMEOUT` の場合のみ `finally` + `withContext(NonCancellable)` でチェックポイント保存＋`OrtSession.close()`、`TIMEOUT` 時は追加 `fsync` せず即時終了）。
 - `OutOfMemoryError`: 推論境界で捕捉し `OrtSession.close()` 即時解放後に `MW_ERR_OUT_OF_MEMORY (-402)`（`htdemucs` なら `umxhq` 切替案内）。
 - `OrtException`: セッション解放後に `MW_ERR_FORMAT_CORRUPT (-304)` または `MW_ERR_INTERNAL (-500)`。
 - `MediaCodec.CodecException`: `finally` で全ネイティブデコーダ解放し明示エラー化。

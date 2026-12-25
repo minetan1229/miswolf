@@ -1,7 +1,7 @@
 # DD-6: `app` 全画面 `UiState`/`UiEvent`・NavGraph・60–120fps Canvas・7 種 16:9 図解・Lint/Roborazzi CI 詳細設計
 
 Target Repository Path: `docs/detailed_design/DD-6_app_ui_and_ci.md`
-Version: `1.0.0` (5-Panel Audited; Based on `docs/BASIC_DESIGN.md` v1.1.0, `docs/DESIGN.md` v1.1.1, `DD-1`..`DD-5` v1.0.0)
+Version: `1.1.0` (Frozen — Cross-Block 5-Panel Audited; Based on `docs/BASIC_DESIGN.md` v1.1.1, `docs/DESIGN.md` v1.1.2, `DD-1`..`DD-5` v1.1.0)
 
 ## 1. デザインシステム実装 (`MiswolfTheme`)・Edge-to-Edge・アクセシビリティ規約
 
@@ -27,7 +27,7 @@ Type-Safe Navigation Compose（`@Serializable`）を採用し、`@Serializable e
 | `HomeRoute` | 表示 | `miswolf (30sp)`＋設定アイコン、前回結果サマリー帯、すぐ歌うフラットリスト、`56dp` 主 CTA「伴奏なしで今すぐ計測」 |
 | `KaraokeRoute` | 表示 | `+ 曲を追加`（SAF・最大 10 分）、曲リスト（`LazyColumn(key, contentType)`、1:1 `cover.webp` 256x256 / フラット幾何フォールバック） |
 | `GrowthRoute` | 表示 | `take_summary.json` ベース推移グラフ・過去テイク一覧（PCM 退避済みも安全閲覧） |
-| `SingRoute` | **非表示** | `mode: SingMode`, `songId: String? = null`, `focusRuleId: String? = null`, `loopStartMs: Long? = null`, `loopEndMs: Long? = null`。`init` で `KARAOKE => songId != null`、`SOLO => songId == null`、および `loopStartMs`/`loopEndMs` の対指定＋`0 <= start < end` を検証。 |
+| `SingRoute` | **非表示** | `mode: SingMode`, `songId: String? = null`, `focusRuleId: String? = null`, `loopStartMs: Long? = null`, `loopEndMs: Long? = null`, `octaveShift: Int = 0`（`{-2..+2}`、前回テイク継承または Sing 内手動切替）。`init` で `KARAOKE => songId != null`、`SOLO => songId == null`、`octaveShift in -2..2`、および `loopStartMs`/`loopEndMs` の対指定＋`0 <= start < end` を検証。 |
 | `DiagnosisRoute` | **非表示** | `takeId: String`, `mode: SingMode`, `songId: String? = null` |
 | `CalibrationModal` | モーダル | 4 フェーズ校正（Phase 1 無音 1s → Phase 2 遅延計測/手動スライダー → 任意 Phase 3 地声 3s → 任意 Phase 4 裏声 3s） |
 | `SettingsSheet` | シート | モデル選択（`umxhq` / 6GB+ `htdemucs`）、キャッシュ上限（512 MiB / 1 GiB）、一時ファイル削除 vs 分離済み音源削除の分離操作 |
@@ -56,12 +56,14 @@ Type-Safe Navigation Compose（`@Serializable`）を採用し、`@Serializable e
   - **`HomeUiState` / `HomeUiEvent`**: `lastTakeSummary`, `quickSingSongs`, `needsCalibration`, `separationBanner` ／ `ClickQuickStartSolo`, `ClickSong(songId)`, `ClickLastTake(takeId, mode, songId)`, `ClickOpenSettings`, `ClickOpenCalibration`, `MiniBarAction(action)`。
   - **`KaraokeUiState` / `KaraokeUiEvent`**: `songs`, `importError`, `separationBanner` ／ `ClickAddSong`, `OnSafUriSelected(uri)`, `DismissImportError`, `ClickSong(songId)`, `MiniBarAction(action)`。
   - **`GrowthUiState` / `GrowthUiEvent`**: `trendPoints`, `historyTakes`（`hasPcmAudio: Boolean`） ／ `SelectTake(takeId, mode, songId)`, `TogglePin(takeId)`, `RefreshHistory`。
-  - **`SingUiState` / `SingUiEvent`**（高頻度フレーム値は絶対に含めない）: `mode`, `songTitle`, `isRecording`, `isBusyPausingSeparation`（`DD-5` §5 `BusyPausing` 表示）, `showNuanceMarkers`, `octaveShiftLabel`, `currentPageIndex`, `totalPages`, `currentLyricLine`, `abLoopRangeMs`, `btMicWarning`, `thermalWarning`, `focusBannerRuleId` ／ `ToggleRecording`, `ClickStepBack`, `ToggleAbLoop`, `ClearAbLoop`, `ToggleNuanceMarkers`, `SelectPage(index)`, `ClickBack`, `ConfirmDiscardOnBack`, `DismissBtMicWarning`。
+  - **`SingUiState` / `SingUiEvent`**（高頻度フレーム値は絶対に含めない）: `mode`, `songTitle`, `isRecording`, `isBusyPausingSeparation`（`DD-5` §5 `BusyPausing` 表示）, `showNuanceMarkers`, `octaveShift`（`Int`, `{-2..+2}`）, `octaveShiftLabel`, `currentPageIndex`, `totalPages`, `currentLyricLine`, `abLoopRangeMs`, `btMicWarning`, `thermalWarning`, `audioError`（`Int?`, `DD-1` §4.2 `mw_status_t`）, `focusBannerRuleId` ／ `ToggleRecording`, `ClickStepBack`, `ToggleAbLoop`, `ClearAbLoop`, `ToggleNuanceMarkers`, `CycleOctaveShift`, `SelectPage(index)`, `ClickBack`, `ConfirmDiscardOnBack`, `DismissBtMicWarning`, `DismissAudioError`。
   - **`DiagnosisUiState` / `DiagnosisUiEvent`**（sealed interface）:
-    - `LoadingSkeleton(takeId, mode)`: 録音停止タップでメインスレッドから**即座に遷移発行**（ネイティブ停止・ファイル確定・リース取得・解析は `Dispatchers.IO`/`Default` で非同期実行＋Baseline Profile で `< 16ms` 遷移担保）。
+    - `LoadingSkeleton(takeId, mode)`: 録音停止タップでメインスレッドから**即座に遷移発行**（`< 16ms`）。`< 250ms` 遷移 SLA を厳守するため、カラオケ時は `SingRoute` 開始時に `ref_features.bin` を事前デコード済み `ExtractedFeaturesDto` としてキャッシュしておき（停止時のディスク読込・CRC32・単面 `DirectByteBuffer` 競合を排除）、`user.pcm` の `fsync` 完了待機は `ActiveTakeLease` 保護下のポスト `Ready` 非同期永続化へ分離する。
     - `RegeneratingRefFeatures(songId, progressPct)`: `DD-5` §7.4 オンデマンド再生成進捗＋キャンセル UI。
     - `Tier0Rejected(rejectReason, actionHint)`: 比較・リトライ抑止、再録音/校正導線のみ。
-    - `Ready(summary, tier0Warnings, selectedTab, mixPreset, lrSplit, isPlaying, expandedSections, activeDetailFinding, hasPcmAudio)`: `tier0_status == "warn"` 時は Notice バナー併記、初回表示上限 `3/2/2`（最大 10 件展開）、`timbre_options` 2 択 UI、`expression_advice` 任意バッジ、`hasPcmAudio == false` 時は比較再生・A/B ループ・波形描画を無効化。**高頻度 `playheadMs` と `waveformBitmap` は `Ready` 外の独立ホルダー（Draw-phase 読取）へ分離**する。
+    - `Error(statusCode: Int, actionHint: String, canRetry: Boolean)`: `DD-1` §4.2 の全 `mw_status_t`（`-201..-205`, `-401`, `-402`, `-500` 等）をユーザー向け復旧導線へ写像する。
+    - `Ready(summary, tier0Warnings, selectedTab, mixPreset, lrSplit, isPlaying, expandedSections, activeDetailFinding, hasUserPcm, hasSongAudio)`: `tier0_status == "warn"` 時は Notice バナー併記、初回表示上限 `3/2/2`（最大 10 件展開）、`timbre_options` 2 択 UI、`expression_advice` 任意バッジ。`hasUserPcm == false` 時は比較再生・波形描画を無効化するが、`hasSongAudio == true` なら「この課題で再試行」は有効維持する。**高頻度 `playheadMs` と `waveformBitmap` は `Ready` 外の独立ホルダー（Draw-phase 読取）へ分離**する。
+  - **非同期エンジンイベントポーリング**: `SingViewModel` および `DiagnosisViewModel` は `STARTED` ライフサイクル中に `50–100ms` 周期コルーチンで `nativePollEngineEvent` をドレインし、`-202`（切断/BecomingNoisy）・`-203`（フォーカス喪失）・`-204`（ゼロ無音）・`-401`（I/O 失敗）を `audioError` / `DiagnosisUiState.Error` へ即時反映する。
     - `DiagnosisUiEvent`: `SelectTab`, `SelectMixPreset`, `ToggleLrSplit`, `TogglePlayPause`, `SeekTo(ms)`, `ToggleSection(category)`, `OpenFindingDetail`, `DismissFindingDetail`, `SelectTimbreChoice`, `ToggleAbLoopPlayback`, `RetryWithFocus`, `ClickRerecord`, `ClickOpenCalibration`, `CancelRegeneration`, `ClickBack`。
   - **`CalibrationUiState` / `CalibrationUiEvent`**: `currentPhase`, `phaseStatus`（`Idle`/`Running`/`Succeeded`/`LowSnrFallback`/`Skipped`/`Error(code)`）, `noiseFloorDbfs`, `floorClampRatio`, `latencyOffsetSamples`（`[-48000, +48000]`）, `chestBaseline`, `falsettoBaseline`, `isRouteInvalidated` ／ `StartPhase`, `SkipOptionalPhase`, `UpdateManualLatency`, `ApplyAndClose`, `Dismiss`。
   - **`SettingsUiState` / `SettingsUiEvent`**: `selectedModelId`, `isHtDemucsAvailable`, `cacheLimitMib`（`512`/`1024`）, `usedCacheBytes`, `tempFilesBytes`, `separatedAudioBytes`, `pendingDeleteTarget`（`TEMP_FILES`/`SEPARATED_AUDIO`）, `isDeleting` ／ `SelectModel`, `SelectCacheLimit`, `RequestDelete(target)`, `ConfirmDelete`, `DismissDelete`。
@@ -76,8 +78,8 @@ Type-Safe Navigation Compose（`@Serializable`）を採用し、`@Serializable e
 - `SingCanvas` は低頻度 `SingUiState` を丸ごと受け取らず不変パラメータのみ受け取る独立 Composable とし、`SingCanvasFrameState`（JNI 用 `LongArray(2)`, `FloatArray(7)`、100fps タイムスロット基準の SoA 固定長リングバッファ `timesMs = LongArray(1024)`, `midiValues = FloatArray(1024)`, `flags = ByteArray(1024)`、作業用 `FloatArray(25)`、RLE スパン配列 `IntArray(400 * 3)`）を `remember` で 1 回のみ確保する。
 - **フレームレート制御とライフサイクル**: `LaunchedEffect` は `repeatOnLifecycle(Lifecycle.State.STARTED)` 内で実行。`ThermalLevel.LIGHT` 以上時は API 35+ で `Modifier.requestedFrameRate(60f)`（`NORMAL` 復帰時は `0f` に戻す）、フォールバックとして `frameDeltaNanos < 14_000_000L`（90Hz/120Hz での 40fps 落ち回避マージン）で 60fps へペーシングする。
 - **遅延補正 & 重複フレーム抑止（`DD-3` §3 正本一致）**:
-  - `NativeBridge.nativePollRealtimeFrame`（lock-free SPSC）を呼び、同一 `dspFrameSeq` の重複フレームはリングバッファ追記をスキップする。
-  - 表示時刻は負値クランプ付きの `val displayFrame = maxOf(0L, mediaFramePos - maxOf(0L, estimatedIoLatencySamples) - 1504L)`（DSP 半窓 `1024` + 因果 3 フレーム中央値 `480`）を正本とする。
+  - `NativeBridge.nativePollRealtimeFrame`（lock-free triple buffer）を呼び、同一 `dspFrameSeq` の重複フレームはリングバッファ追記をスキップする。
+  - 表示時刻は負値クランプ付きの `val displayFrame = maxOf(0L, mediaFramePos - maxOf(0L, latencyOffsetSamples) - 1504L)`（DSP 半窓 `1024` + 因果 3 フレーム中央値 `480`）を正本とする。
   - `drawTick: MutableLongState` のみ更新し、`DrawScope` 内でのみ読むことで Recomposition 0 回/秒を保証（テストで `SideEffect` カウント 0 を検証）。実機目標: FrameTime P99 `< 8.3ms` @120Hz / `< 16.6ms` @60Hz。
 
 ### 4.2 1 ページ型カラオケ音程モニター（4〜8 秒クランプ）・CVD 二重符号化
@@ -85,7 +87,7 @@ Type-Safe Navigation Compose（`@Serializable`）を採用し、`@Serializable e
   - ガイドバー最小幅 `drawW = maxOf(rawW, 6.dp.toPx())`、右端 `minOf(x + drawW, canvasW)` へクランプ。
   - 原曲 `ref_vibrato_spans`（1 周期あたり最大 2 `quadTo` の正弦波パス）と `ref_scoop_spans`（上昇弧パス）を事前確保 `Path` へ構築し、バー外側へオフセット配置（Unicode 記号文字リテラル描画禁止）。
 - **一致判定（`DD-1` §1 / `DD-4` §4.2 正本式）**:
-  - 事前確保 `FloatArray(25)` のインプレース挿入ソートで 100fps 有効有声（`>= 3` フレーム）の 250ms 移動中央値を算出し、`user_f0_aligned = user_center_midi - tuning_offset_cent / 100.0f + octave_shift * 12.0f` と `guide_note.median_midi_f32 - tuning_offset_cent / 100.0f` の差が `<= 35.0 cent` の区間を RLE 配列へ追記する（`~125ms` 遡及更新、先端ヘッド線は低遅延 `smoothedF0Midi` で追従）。
+  - 事前確保 `FloatArray(25)` のインプレース挿入ソートで 100fps 有効有声（`>= 3` フレーム）の 250ms 移動中央値を算出し、`user_f0_aligned = user_center_midi - tuning_offset_cent / 100.0f + octave_shift * 12.0f` と `guide_note.median_midi_f32 - tuning_offset_cent / 100.0f` の差が `<= 35.0 cent` の区間を RLE 配列（上限 `MAX_RLE_SPANS = 400` クランプガード付き、超過時は末尾スパンへ安全結合）へ追記する（`~125ms` 遡及更新、先端ヘッド線は低遅延 `smoothedF0Midi` で追従）。
 - **Draw パス（ゼロアロケーション）**:
   - 背景 `#101820` → ガイドバー（`#2B3E52` / `#6E8FAE`）→ RLE ゴールド塗り（`#FBBF24`、`startX > playheadX` で早期 `break` + 単一 `clipRect(0f, 0f, playheadX, h)`）。
   - 軌跡と CVD 二重符号化: 一致区間は白実線（`#FFFFFF`、`2.5dp`）＋ `#101820` 暗色縁取り（`+2dp`）。外れ区間は GPU テッセレーション回避のため事前確保セグメント描画（擬似破線）＋ガイドバー上下端に `>= 6dp` の上向き/下向き三角マーカー（`#F87171`）を付与。
@@ -117,15 +119,16 @@ Type-Safe Navigation Compose（`@Serializable`）を採用し、`@Serializable e
 - 符号重複（`++` / `+-`）を防ぐため、符号付き項目はリゾルバのフォーマット定義で一元制御し、テンプレート側の直書き `+` と二重にならないことをテストで強制する。
 - 未知キー・欠落キー・`ParamValue` 型不一致・非有限値（`NaN`/`Inf`）時はクラッシュさせず安全な汎用フォールバック文言を返却して `DiagnosticRingLogger` へ記録する。
 
-## 7. GitHub Actions CI ガードレール（並列 DAG・キャッシュ・全 6 ジョブ）
+## 7. GitHub Actions CI ガードレール（並列 DAG・キャッシュ・全 7 ジョブ）
 
 全ワークフローで `concurrency`（古い PR run 自動キャンセル）、`timeout-minutes`、`gradle/actions/setup-gradle` キャッシュ、`ccache` を必須とする。
 
 | ジョブ名 | 実行内容（重複排除・並列化） | 合格条件（FAIL ゲート） |
 | :--- | :--- | :--- |
 | `native-ctest-matrix` | `strategy.matrix`: `[asan-ubsan, tsan, release-rt-zero-alloc]` の 3 並列 Linux CMake ビルド＋`ctest`（`DD-2` 12 テスト・`-ffp-contract=off` バイナリ再現性 + `DD-3` `MockAudioBackend`） | 全テスト PASS・サニタイザ警告 0・非サニタイザ RT ゼロアロケーション PASS |
-| `jvm-unit-tests` | `:core-domain:test`（10 クラス）+ `:ml-separation:test` + `:app:testDebugUnitTest`（Roborazzi タスクは別ソースセット/タグで除外し重複実行ゼロ） | 全テスト PASS・計算量/ゼロアロケーション不変条件 PASS（`PhraseStats < 25ms` はウォームアップ後中央値＋警告閾値でフレーク防止） |
+| `jvm-unit-tests` | `:core-domain:test`（10 クラス）+ `:ml-separation:test`（3 クラス）+ `:app:testDebugUnitTest`（`CheckpointResumeTest`, `ExclusivityCoordinatorTest`, `ThermalGovernorHysteresisTest`, `ActiveTakeLeaseLruTest`, `RefFeaturesRegeneratorTest`, `MediaCodecDecoderGuardTest`, `FgsOnTimeoutTest`, `MessageKeyResolverTest`, `ViewModelLifecycleAndLeaseTest`, `SingCanvasZeroRecompositionTest`、Roborazzi タスクは別ソースセット/タグで除外し重複実行ゼロ） | 全テスト PASS・計算量/ゼロアロケーション不変条件 PASS（`PhraseStats < 25ms` はウォームアップ後中央値＋警告閾値でフレーク防止） |
 | `static-lint-guardrails` | detekt + カスタム Android Lint（AST + `res/**/*.xml` 検査） | (1) 全 UI モジュールの生 `.dp`/`.sp`・`Dp(...)`・`TextUnit(...)`・`dimens.xml` 0 件（トークン定義・`0.dp`/`0.sp`・`Dp.Hairline`・`@Preview` 除外）<br>(2) Unicode 絵文字（`U+200D`, `U+20E3`, `U+2300..U+23FF`, `U+2600..U+27BF`, `U+2934..U+2935`, `U+2B00..U+2BFF`, `U+1F000..U+1FAFF`, `U+FE0F`、エスケープ展開済）0 件<br>(3) `config/lint/banned_flattery_words.txt` 照合 0 件<br>(4) `DrawScope` 内 `Paint`/`Path`/`PathEffect.`/`Brush.`/`Rect(` 新規生成 0 件（`drawWithCache` 初期化ブロック除外） |
-| `license-audit` | 3 層分離検査: (a) `models/*/manifest.json`（`MIT`/`Apache-2.0` のみ）、(b) 配布 APK 同梱 `releaseRuntimeClasspath` + `.so`（GPL/LGPL/AGPL/OFL 0 件＋permissive allowlist）、(c) `THIRD_PARTY_NOTICES.md` 整合確認（ビルド/テスト専用ツールは配布外として分離） | 違反 0 件 |
-| `elf-16kb-alignment` | 先行 `assembleDebug`（アーティファクト共有）APK の全 `.so` 検証 | 全 `.so` で `llvm-readelf -l` `PT_LOAD Align >= 0x4000`、`zipalign -c -P 16 -v 4`、`extractNativeLibs=false` PASS |
+| `build-release-apk` | リリース相当 APK（未署名または CI 検証署名、`arm64-v8a` + `x86_64`）を 1 回ビルドしてアーティファクト共有 | APK 生成成功 |
+| `license-audit` | `needs: [build-release-apk]`。3 層分離検査: (a) `models/*/manifest.json`（`MIT`/`Apache-2.0` のみ）、(b) 配布 APK 同梱 `releaseRuntimeClasspath` + 共有 APK 内 `.so`（厳格 **`MIT` / `Apache-2.0` allowlist**、GPL/LGPL/AGPL/BSD-3-Clause/OFL 0 件）、(c) `THIRD_PARTY_NOTICES.md` 整合確認（ビルド/テスト専用ツールは配布外として分離） | 違反 0 件 |
+| `elf-16kb-alignment` | `needs: [build-release-apk]`。共有リリース相当 APK の全 `.so` 検証 | 全 `.so` で `llvm-readelf -l` `PT_LOAD Align >= 0x4000`、`zipalign -c -P 16 -v 4`、`extractNativeLibs=false` PASS |
 | `roborazzi-visual-regression` | `ubuntu-latest`（`fonts-noto-cjk` バージョン固定、ゴールデン生成を Linux CI に一本化）で Pixel 9a カットアウト＋3 ボタン `48dp` `WindowInsets` を注入し、全 5 画面 + `CorrectionDetailSheet`（安全ガイド/2択バリアント）+ `CalibrationModal` + `SettingsSheet` + `SeparationMiniBar` を `360dp` × `1.0x / 1.3x` で撮影 | `changeThreshold` 以内・テキスト見切れ 0・CVD 破線/三角マーカー視認性確認 |

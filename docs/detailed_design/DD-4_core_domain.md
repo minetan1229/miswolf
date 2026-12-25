@@ -1,7 +1,7 @@
 # DD-4: `core-domain` 全診断ルールカタログ・閾値・固定パス `PhraseStats`・`message_key` 日本語辞書詳細設計
 
 Target Repository Path: `docs/detailed_design/DD-4_core_domain.md`
-Version: `1.0.0` (5-Panel Audited; Based on `docs/BASIC_DESIGN.md` v1.1.0, `DD-1` v1.0.0, `DD-2` v1.0.0 & `DD-3` v1.0.0)
+Version: `1.1.0` (Frozen — Cross-Block 5-Panel Audited; Based on `docs/BASIC_DESIGN.md` v1.1.1, `DD-1` v1.1.0, `DD-2` v1.1.0 & `DD-3` v1.1.0)
 
 ## 1. モジュールアーキテクチャと純粋 JVM 不変条件
 
@@ -43,14 +43,14 @@ Version: `1.0.0` (5-Panel Audited; Based on `docs/BASIC_DESIGN.md` v1.1.0, `DD-1
 
 ## 3. 楽曲比較アライメント（`core-domain` SSOT）
 
-`ReferenceData.Present` 時のみ、デコード済み `user` / `ref` の `ExtractedFeaturesDto` 上で以下を算出する。
+`ReferenceData.Present` 時のみ、デコード済み `user` / `ref` の `ExtractedFeaturesDto` および A/B ループ原点オフセット `takeStartFrame: Int = (takeStartMediaFrame / 480L).toInt()`（既定 `0`）を用いて以下を算出する。共通比較長は `alignedLen = min(user.frameCount, max(0, ref.frameCount - takeStartFrame))` とし、すべての `ref` フレーム参照は `ref[i + takeStartFrame]`（`0 <= i < alignedLen`）で行う。
 
 ### 3.1 `octave_shift` 認定（`DD-1` §1 正本符号・原点周り MSE 判定）
 
 - **基準周波数の両側整合（片側バイアス禁止）**:
   - `user`・`ref` 双方の F0 は A4=440Hz 基準で抽出されているため、`ref_f0_aligned[i] = ref_f0[i] - ref.tuningOffsetCent / 100.0`、`user_f0_aligned(c)[i] = user_f0[i] - ref.tuningOffsetCent / 100.0 + c * 12.0` と定義する。両者の差 `e_i(c) = user_f0_aligned(c)[i] - ref_f0_aligned[i]` は `tuningOffsetCent` が相殺され `user_f0[i] - ref_f0[i] + c * 12.0` と一致する。
-- **同時有声フレーム集合**: `V_both = { i | user_voiced[i] && ref_voiced[i] && !user_clipped[i] && !user_disc[i] && !ref_disc[i] }`。`|V_both| < 50` のときは常に `octave_shift = 0`。
-- **候補抽出**: `e_i(0) = user_f0[i] - ref_f0[i]` の中央値 `M_diff = median(e(0))` に対し、`M_diff in [11.0, 13.0]` → 候補 `-1`、`M_diff in [-13.0, -11.0]` → 候補 `+1`、それ以外は `0`。
+- **同時有声フレーム集合**: `V_both = { i in 0 until alignedLen | user_voiced[i] && ref_voiced[i + takeStartFrame] && !user_clipped[i] && !user_disc[i] && !ref_disc[i + takeStartFrame] }`。`|V_both| < 50` のときは常に `octave_shift = 0`。
+- **候補抽出**: `e_i(0) = user_f0[i] - ref_f0[i + takeStartFrame]` の中央値 `M_diff = median(e(0))`（`PhraseStatsScratch` 内の固定 `0.1 st` ヒストグラム `[-36.0, +36.0] st` = `720` ビン = `2.81 KiB` で算出、追加ヒープ確保ゼロ）に対し、`M_diff in [11.0, 13.0]` → 候補 `-1`、`M_diff in [-13.0, -11.0]` → 候補 `+1`、それ以外は `0`。
 - **原点周り MSE 減少判定（分散比較の禁止）**:
   - $\text{MSE}(c) = \frac{1}{|V_{\text{both}}|} \sum_{i \in V_{\text{both}}} (e_i(0) + 12.0 \cdot c)^2$ を `double` で積算する。
   - `candidate != 0` かつ `MSE(candidate) < MSE(0) * 0.85` を満たす場合のみ `octave_shift = candidate` を認定し、満たさない場合は `0` とする。
@@ -58,7 +58,7 @@ Version: `1.0.0` (5-Panel Audited; Based on `docs/BASIC_DESIGN.md` v1.1.0, `DD-1
 ### 3.2 リズム相互相関（`rhythm_cross_corr`, `BD-3` 準拠 `±25 lags`・ゼロコピー）
 
 - **添字・符号式（正 = ユーザー後走り）**:
-  - 有声マスク適用済み 100fps `spectral_flux` 列 `u[t]`（user）, `r[t]`（ref）に対し、スライス生成（`copyOfRange`）を禁止し、単一ループの `double` 積算で重複区間 `t in [max(0, -lag), min(len, len - lag))` にわたり以下を計算する:
+  - 有声マスク適用済み 100fps `spectral_flux` 列 `u[t]`（user）, `r[t] = ref_flux[t + takeStartFrame]`（ref）に対し、スライス生成（`copyOfRange`）を禁止し、単一ループの `double` 積算で重複区間 `t in [max(0, -lag), min(alignedLen, alignedLen - lag))` にわたり以下を計算する:
     $$R(\text{lag}) = \frac{\sum_t u[t + \text{lag}] \cdot r[t]}{\sqrt{\left(\sum_t u[t + \text{lag}]^2\right) \left(\sum_t r[t]^2\right)}}$$
   - 分母 `< 1e-12` または重複有効フレーム `< 15` の場合は当該区間を無効とする。
 - **グローバルラグ & 飽和検知**:
@@ -73,13 +73,13 @@ Version: `1.0.0` (5-Panel Audited; Based on `docs/BASIC_DESIGN.md` v1.1.0, `DD-1
 
 ### 4.1 ゼロアロケーション統計計算規約
 
-- **ヒストグラム量子化（`O(N + B)`）**: パーセンタイル（`f0_p10`, `f0_p25`, `f0_p60`, `f0_p75`, `f0_p85`, `f0_p90`, `rms_p10`, `rms_p50`, `rms_p95`）は `PhraseStatsScratch` 内の固定 `IntArray` ヒストグラム（例: F0 は `MIDI 24.0..96.0` を `0.05 st` 刻み `1,440` ビン = `5.76 KiB`、RMS は `-120.0..0.0 dBFS` を `0.1 dB` 刻み `1,200` ビン = `4.8 KiB`）で算出し、フレーズ単位の中央値・MAD は再利用 `FloatArray` 上の非再帰 Quickselect（`O(L)`）で算出する。
+- **ヒストグラム量子化（`O(N + B)`・`< 500 KiB` 厳守）**: パーセンタイル（`f0_p10`, `f0_p25`, `f0_p60`, `f0_p75`, `f0_p85`, `f0_p90`, `rms_p10`, `rms_p50`, `rms_p95`）および `octave_shift` の `M_diff` は `PhraseStatsScratch` 内の固定 `IntArray` ヒストグラム（F0: `1,440` ビン = `5.76 KiB`、RMS: `1,200` ビン = `4.8 KiB`、`M_diff`: `720` ビン = `2.81 KiB`）で算出し、フレーズ単位の中央値・MAD は単一の再利用 `FloatArray(60_000)`（`234.4 KiB`）上の非再帰 Quickselect（`O(L)`）で直列再利用する（`voicedPrefixSum` `234.4 KiB` と合算しても `~482 KiB < 500 KiB` 厳守）。
 - **有声累積和（`O(1)` 重なり計算）**: `voicedPrefixSum: IntArray(frameCount + 1)` を構築し、任意区間 `[s, e)` の有声フレーム数を `voicedPrefixSum[e] - voicedPrefixSum[s]` の `O(1)` で参照する。
 - **移動中央値 `W = 25`（250ms）**: 連続有声区間（`FLAG_VOICED != 0`）内の有声フレームのみを対象とし、無声フレーム（`0.0f`）を厳密除外する。各フレーム `i` に対し連続有声区間内にクランプした中心窓 `[max(runStart, i - 12), min(runEnd - 1, i + 12)]` を固定 `FloatArray(25)` の挿入ソートで維持する（ゼロアロケーション）。
 
 ### 4.2 境界定義とサマリメトリクス
 
-- **`phrases`**: `ReferenceData.Present` 時は `ref.phraseBoundaries`、`Absent`（Solo）時は `user.phraseBoundaries`。
+- **`phrases`**: `ReferenceData.Present` 時は `ref.phraseBoundaries` のうち `[takeStartFrame, takeStartFrame + alignedLen)` に重なる区間（クリッピング済み・ユーザー相対添字 `s - takeStartFrame .. e - takeStartFrame` へ写像）、`Absent`（Solo）時は `user.phraseBoundaries`。
 - **`high_register_threshold_midi`**: `f0_p75`（`Present` 時は `ref` 有声、`Absent` 時は `user` 有声の 75 パーセンタイル）。
 - **`falsetto_register_threshold_midi`**: `CalibrationProfileDto.falsetto_baseline != null` のときは `falsetto_baseline.f0_p10_midi`（校正済み裏声域）。`falsetto_baseline == null` のときは `null`（未校正時は `f0_p85` のみで裏声と断定しない）。
 - **`tail` 区間とノート本体**: 連続ノート（Solo 時は連続有声区間）`>= 25` フレーム（250ms）の末尾 `tail_frames = max(1, round(min(150.0, 0.25 * dur_ms) / 10.0))` フレームを `tail`、それより前の `[start_frame, end_frame - tail_frames)` をノート本体とする。
@@ -132,7 +132,7 @@ Version: `1.0.0` (5-Panel Audited; Based on `docs/BASIC_DESIGN.md` v1.1.0, `DD-1
 - **一意抑止式（初回上限 3 件切り詰め前の全発火ルール集合 `all_fired_rules` で評価）**:
   - `suppress = (ref is ReferenceData.Absent) || (tier0_warnings.any { it in {SYS_HIGH_NOISE, SYS_BT_MIC, SYS_AGC_SUSPECTED, SYS_CLIP_WARN, SYS_DISCONTINUITY_WARN} }) || (all_fired_rules.any { it.isVocalSafetyLoad })`
 - **高速対応付け（2 ポインタ走査 `O(M + K)` + `voicedPrefixSum` `O(1)`）**:
-  - 原曲の高信頼ノート（`HIGH_CONF_NUANCE_ELIGIBLE`）配列と `ref_vibrato_spans` / `ref_scoop_spans` / `user_vibrato_spans` / `user_scoop_spans`（すべて `start_frame` 昇順）を **2 ポインタ走査（ネストループ禁止）** で突合する。
+  - 原曲の `[takeStartFrame, takeStartFrame + alignedLen)` 内に収まる高信頼ノート（`HIGH_CONF_NUANCE_ELIGIBLE`）配列と `ref_vibrato_spans` / `ref_scoop_spans`（`takeStartFrame` 減算でユーザー相対座標へ整合）および `user_vibrato_spans` / `user_scoop_spans`（すべて `start_frame` 昇順）を **2 ポインタ走査（ネストループ禁止）** で突合する。
   - 原曲ノート `[s, e)` に対するユーザー有声重なり率 `(voicedPrefixSum[e] - voicedPrefixSum[s]).toDouble() / (e - s) >= 0.50` かつ当該ノート上のユーザー中央値ピッチ誤差 `abs(err_cent) <= 50.0` の箇所のみ対象とする。
 
 | `rule_id` | Tier / Pri | 発火条件（スコア・`priority_issues` 順序への関与ゼロ） |
@@ -172,7 +172,7 @@ Version: `1.0.0` (5-Panel Audited; Based on `docs/BASIC_DESIGN.md` v1.1.0, `DD-1
 
 ## 7. `message_key` 日本語コピー辞書 & `params` 1:1 契約表（ゼロ絵文字・ゼロお世辞・観測事実ベース）
 
-全 `ParamValue.Num` は小数点以下 1 桁丸め（`HALF_UP`、`duration_sec` 等秒数は小数 2 桁）、符号規約は「正 = 高い/遅い/増加、負 = 低い/早い/低下」に統一し、`DD-1` §5.1 と 1:1 一致させる。
+全 `ParamValue.Num` は小数点以下 1 桁丸め（`HALF_UP`、`duration_sec` 等秒数は小数 2 桁）、符号規約は「正 = 高い/遅い/増加、負 = 低い/早い/低下」に統一し、`DD-1` §5.1 と 1:1 一致させる。正値への `+` 符号付与は `MessageKeyResolver`（`DD-6` §6）が一元制御するため、テンプレート側へ `+` を直書きしない（`++` 重複防止）。
 
 | `message_key` | 区分 | `params` 契約（キー: `ParamValue` 型 / 算出式） | 日本語コピーテンプレート |
 | :--- | :---: | :--- | :--- |
@@ -182,14 +182,14 @@ Version: `1.0.0` (5-Panel Audited; Based on `docs/BASIC_DESIGN.md` v1.1.0, `DD-1
 | `issue.rhy_high_variance` | priority | `rhythm_sd_ms`: `Num`（`rhythm_error_sd_ms`） | 母音核のリズムばらつきが大きめ（標準偏差 `{rhythm_sd_ms} ms`）。拍の着地点を一定に揃えると安定します。 |
 | `issue.pit_high_flat` | priority | `note_name`: `Str`, `median_error_cent`: `Num`（負値）, `phrase_count`: `IntVal` | 高音域（`{note_name}` 付近）で音程が平均 `{median_error_cent} cent` 低めになる傾向を `{phrase_count}箇所` で観測。 |
 | `issue.pit_tail_drop` | priority | `tail_ms`: `IntVal`（代表 `tail_frames * 10`）, `drop_cent`: `Num`（負値）, `phrase_count`: `IntVal` | 語尾（末尾 `{tail_ms} ms`）で平均 `{drop_cent} cent` の音程低下を `{phrase_count}箇所` で観測。 |
-| `issue.pit_high_sharp` | priority | `note_name`: `Str`, `median_error_cent`: `Num`（正値）, `phrase_count`: `IntVal` | 高音域（`{note_name}` 付近）で音程が平均 `+{median_error_cent} cent` 高めになる傾向を `{phrase_count}箇所` で観測。 |
+| `issue.pit_high_sharp` | priority | `note_name`: `Str`, `median_error_cent`: `Num`（正値）, `phrase_count`: `IntVal` | 高音域（`{note_name}` 付近）で音程が平均 `{median_error_cent} cent` 高めになる傾向を `{phrase_count}箇所` で観測。 |
 | `issue.voc_falsetto_airy` | priority | `rms_delta_db`: `Num`（負値） | 裏声域で息成分が増え音量が中音域比 `{rms_delta_db} dB` 低下しています。 |
 | `issue.dyn_flat_contrast` | priority | `dynamics_range_db`: `Num` | 曲全体の強弱幅が `{dynamics_range_db} dB` と平坦です。サビと A メロの音圧差をつけると輪郭が出ます。 |
 | `issue.pro_core_muddy` | priority | `core_delta_db`: `Num`（負値） | 2.5–4kHz の声の芯が基準比 `{core_delta_db} dB` 低下しています。 |
-| `timbre.groove_laidback` | timbre | `rhythm_mean_ms`: `Num`（正値）, `rhythm_sd_ms`: `Num` | 平均 `+{rhythm_mean_ms} ms` で一貫した後ノリ（ばらつき `{rhythm_sd_ms} ms`）。個性としてそのまま残すか、任意でオンビート寄りへ調整できます。 |
+| `timbre.groove_laidback` | timbre | `rhythm_mean_ms`: `Num`（正値）, `rhythm_sd_ms`: `Num` | 平均 `{rhythm_mean_ms} ms` で一貫した後ノリ（ばらつき `{rhythm_sd_ms} ms`）。個性としてそのまま残すか、任意でオンビート寄りへ調整できます。 |
 | `timbre.groove_ahead` | timbre | `rhythm_mean_ms`: `Num`（負値）, `rhythm_sd_ms`: `Num` | 平均 `{rhythm_mean_ms} ms` で一貫した前ノリ（ばらつき `{rhythm_sd_ms} ms`）。個性としてそのまま残すか、任意でオンビート寄りへ調整できます。 |
 | `timbre.husky_stable` | timbre | `stability_score`: `Num`, `hnr_delta_db`: `Num`（負値） | 音程安定（`{stability_score}`）を保ったままハスキー寄りの倍音構成（基準比 `{hnr_delta_db} dB`）です。声質として残すか、任意でクリア寄りに調整できます。 |
-| `timbre.centroid_lift` | timbre | `centroid_delta_hz`: `Num`（正値） | 明るめの声色傾向（重心 `+{centroid_delta_hz} Hz`）です。個性として残すか、任意で落ち着いた響きへ調整できます。 |
+| `timbre.centroid_lift` | timbre | `centroid_delta_hz`: `Num`（正値） | 明るめの声色傾向（重心 `{centroid_delta_hz} Hz`）です。個性として残すか、任意で落ち着いた響きへ調整できます。 |
 | `timbre.core_soft` | timbre | `core_delta_db`: `Num`（負値） | 2.5–4kHz 帯が柔らかめの響き（基準比 `{core_delta_db} dB`）です。柔らかな声質として残すか、任意で芯を強める調整ができます。 |
 | `timbre.falsetto_airy_opt` | timbre | `rms_delta_db`: `Num`（負値） | 高音・裏声域が息混じりの柔らかな響き（中音域比 `{rms_delta_db} dB`）です。繊細な表現として残すか、任意で輪郭を強められます。 |
 | `advice.ref_vibrato_tail` | advice | `note_name`: `Str`, `ref_rate_hz`: `Num`, `ref_extent_cent`: `Num` | 任意ヒント（加点対象外）: 原曲は `{note_name}` 付近でビブラート（`{ref_rate_hz} Hz / ±{ref_extent_cent} cent`）を使用。真似したい場合は語尾から試せます。 |

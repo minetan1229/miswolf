@@ -1,7 +1,7 @@
 # TODO.md — miswolf 設計・実装ロードマップ（基本設計・詳細設計・M0〜M4）
 
 Target Repository Path: `TODO.md`
-Version: `1.1.0` (Basic Design Frozen)
+Version: `1.2.0` (Detailed Design v1.1.0 Frozen)
 
 ## 基本設計フェーズ（完了）
 - [x] T-01 (BD-1): アーキテクチャ・5層モジュール境界
@@ -14,14 +14,14 @@ Version: `1.1.0` (Basic Design Frozen)
 - [x] T-08: 基本設計 Freeze & 初期ガバナンス・設計ドキュメント（`awesome-design-md` 準拠 `DESIGN.md` 含む）・アイコン整備
 
 ## 詳細設計フェーズ（DD-T01〜DD-T08）
-- [x] DD-T01 (DD-1): データ契約・`ref_features.bin` バイトレイアウト・JNI 境界・エラーコード詳細（5視点検証済・v1.0.0）
-- [x] DD-T02 (DD-2): `cpp/dsp_core` アルゴリズム・具体数式・ポリフェーズ FIR・`ctest` 合成波形テスト詳細（5視点検証済・v1.0.0）
-- [x] DD-T03 (DD-3): `cpp/audio_engine` 論理×物理状態遷移表・SPSC/ダブルバッファ・3トラックミキサー・4フェーズ校正詳細（5視点検証済・v1.0.0）
-- [x] DD-T04 (DD-4): `core-domain` 全診断ルールカタログ・閾値・固定パス `PhraseStats`・`message_key` 日本語辞書詳細（5視点検証済・v1.0.0）
-- [x] DD-T05 (DD-5): `ml-separation` モデルマニフェスト・FGS チェックポイント・`ActiveTakeLease`・`ThermalGovernor`・排他詳細（5視点検証済・v1.0.0）
-- [x] DD-T06 (DD-6): `app` 全画面 `UiState`/`UiEvent`・NavGraph・Canvas 描画・7種 16:9 図解・Lint/Roborazzi CI 詳細（5視点検証済・v1.0.0）
-- [ ] DD-T07: 詳細設計 横断統合レビュー（5視点ナイーブ監査）
-- [ ] DD-T08: 詳細設計 Freeze & `docs/detailed_design/` 出力
+- [x] DD-T01 (DD-1): データ契約・`ref_features.bin` バイトレイアウト・JNI 境界・エラーコード詳細（5視点検証済・v1.1.0 Frozen）
+- [x] DD-T02 (DD-2): `cpp/dsp_core` アルゴリズム・具体数式・ポリフェーズ FIR・`ctest` 合成波形テスト詳細（5視点検証済・v1.1.0 Frozen）
+- [x] DD-T03 (DD-3): `cpp/audio_engine` 論理×物理状態遷移表・SPSC/ダブルバッファ・3トラックミキサー・4フェーズ校正詳細（5視点検証済・v1.1.0 Frozen）
+- [x] DD-T04 (DD-4): `core-domain` 全診断ルールカタログ・閾値・固定パス `PhraseStats`・`message_key` 日本語辞書詳細（5視点検証済・v1.1.0 Frozen）
+- [x] DD-T05 (DD-5): `ml-separation` モデルマニフェスト・FGS チェックポイント・`ActiveTakeLease`・`ThermalGovernor`・排他詳細（5視点検証済・v1.1.0 Frozen）
+- [x] DD-T06 (DD-6): `app` 全画面 `UiState`/`UiEvent`・NavGraph・Canvas 描画・7種 16:9 図解・Lint/Roborazzi CI 詳細（5視点検証済・v1.1.0 Frozen）
+- [x] DD-T07: 詳細設計 横断統合レビュー（5視点ナイーブ監査完了・全 Must-Fix 解消）
+- [x] DD-T08: 詳細設計 Freeze v1.1.0 & `docs/detailed_design/` 確定
 
 ## M0: リポジトリ基盤・契約フィクスチャ・CI ハーネス
 - [ ] M0-01: マルチモジュール Gradle / CMake 骨格構築（`cpp/dsp_core`, `cpp/audio_engine`, `core-domain`, `ml-separation`, `app`、`compileSdk=35`, `targetSdk=35`, `minSdk=29`、AGP `>= 8.5.1`, NDK `>= r28`）。
@@ -34,7 +34,7 @@ Version: `1.1.0` (Basic Design Frozen)
 ## M1: C++17 `dsp_core` + Oboe `audio_engine` + 0秒ソロ録音・診断 MVP
 - [ ] M1-01: `cpp/dsp_core` 実装（48kHz / frame=2048 / hop=480 共有 4096 FFT、YIN + 因果平滑化、Banded Viterbi、適応有声マスク、H1-H2/core/jitter/shimmer、`octave_shift`、rhythm cross-corr、ポリフェーズ FIR リサンプラ、ロックフリーリングバッファ）。
   - 検証基準: 合成波形 `ctest` 全項目が `ASan+UBSan` / `TSan` 両方でパス。
-- [ ] M1-02: `cpp/audio_engine` 実装（2層状態機械、単一非 RT 制御スレッド、48kHz 正規化、`raw_clip_ratio` / `discontinuity_frames` / `non_finite_count`、先読みダブルバッファ再生、4フェーズキャリブレーション）。
+- [ ] M1-02: `cpp/audio_engine` 実装（2層状態機械、単一非 RT 制御スレッド、48kHz 正規化、`raw_clip_ratio` / `discontinuity_samples` / `non_finite_count`、先読みダブルバッファ再生、4フェーズキャリブレーション）。
   - 検証基準: 実機/エミュレータで 5 分連続録音時に xrun 0・RT 内 malloc 0、`ErrorDisconnected` / フォーカス喪失時に安全停止すること。
 - [ ] M1-03: `core-domain` 2層診断ルールエンジン実装（Tier-0 厳格評価順、Solo/Karaoke 境界、ファルセット/力み交差抑止、2セクション振分、1パス `O(N)` `PhraseStats`）。
   - 検証基準: 30,000 フレーム解析が JVM `< 50ms`、ルール順シャッフルテスト 100% 決定性一致。
