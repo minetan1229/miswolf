@@ -172,7 +172,7 @@ C++ ヘッダ必須 `static_assert`:
    - `nativeStartSolo(handle: Long, outUserPcmPath: String): Int`
    - `nativeStartKaraoke(handle: Long, instPcmPath: String, refVocalPcmPath: String, outUserPcmPath: String, startMediaFrame: Long): Int`（`startMediaFrame >= 0`）
    - `nativeStopAndFinalize(handle: Long, outCounts: LongArray, outRatios: FloatArray): Int`（`@WorkerThread`）
-     - `outCounts.size >= 4`: `[0]=recorded_samples, [1]=discontinuity_frames, [2]=non_finite_count, [3]=voiced_duration_ms`
+     - `outCounts.size >= 4`: `[0]=recorded_samples, [1]=discontinuity_samples (48kHz samples), [2]=non_finite_count, [3]=voiced_duration_ms`
      - `outRatios.size >= 6`: `[0]=raw_clip_ratio, [1]=clip_ratio_voiced, [2]=agc_suspected (0.0f/1.0f), [3]=hpf_suspected (0.0f/1.0f), [4]=noise_floor_dbfs, [5]=floor_clamp_ratio`
    - `nativeStartCompare(handle: Long, instPcmPath: String, refVocalPcmPath: String, userPcmPath: String, startMediaFrame: Long): Int`
    - `nativeSetCompareMix(handle: Long, refWeight: Float, userWeight: Float, instWeight: Float, lrSplit: Boolean): Int`（全 weight は有限かつ `[0.0f, 1.0f]`、違反時 `MW_ERR_INVALID_ARG`）
@@ -203,6 +203,7 @@ C++ ヘッダ必須 `static_assert`:
 - **正規 Enum 値域**:
   - `mode`: `"solo"` | `"karaoke"`
   - `tier0_status`: `"pass"` | `"warn"` | `"reject"`
+  - `tier0_reject_reason`: `null` | `"SYS_NON_FINITE"` | `"SYS_CLIPPING"` | `"SYS_DISCONTINUITY_REJECT"` | `"SYS_INSUFFICIENT_VOICED_DATA"`（`tier0_status == "reject"` 時のみ非 null）
   - `tier0_warnings[]`: `"SYS_HIGH_NOISE"` | `"SYS_BT_MIC"` | `"SYS_AGC_SUSPECTED"` | `"SYS_HPF_SUSPECTED"` | `"SYS_CLIP_WARN"` | `"SYS_DISCONTINUITY_WARN"` | `"SYS_FLOOR_CLAMP_WARN"`
   - `category`: `"priority"` | `"timbre"` | `"expression_advice"`
   - `baseline_source`: `"calibrated"` | `"auto_inferred"` | `"fallback"`
@@ -256,7 +257,7 @@ C++ ヘッダ必須 `static_assert`:
       "priority": 40,
       "is_vocal_safety_load": false,
       "message_key": "timbre.husky_stable",
-      "params": { "hnr_delta_db": -2.4 },
+      "params": { "stability_score": 82.4, "hnr_delta_db": -2.4 },
       "start_ms": 0,
       "end_ms": 326000,
       "is_song_wide": true
@@ -270,7 +271,7 @@ C++ ヘッダ必須 `static_assert`:
       "priority": 20,
       "is_vocal_safety_load": false,
       "message_key": "advice.ref_vibrato_tail",
-      "params": { "note_name": "A4", "ref_rate_hz": 5.6, "ref_extent_cent": 32.0, "ref_duration_sec": 0.52 },
+      "params": { "note_name": "A4", "ref_rate_hz": 5.6, "ref_extent_cent": 32.0 },
       "source_span": { "start_ms": 40000, "end_ms": 41800, "is_song_wide": false }
     }
   ],
