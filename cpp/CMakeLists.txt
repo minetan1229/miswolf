@@ -1,0 +1,34 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(miswolf_native LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+option(MISWOLF_BUILD_TESTS "Build Linux host ctest suite" ON)
+option(MISWOLF_ENABLE_ASAN_UBSAN "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+option(MISWOLF_ENABLE_TSAN "Enable ThreadSanitizer" OFF)
+
+# Deterministic IEEE-754 floating-point math across host and Android targets.
+add_compile_options(-Wall -Wextra -Wpedantic -ffp-contract=off -fno-fast-math)
+
+if(MISWOLF_ENABLE_ASAN_UBSAN)
+    add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -O1 -g)
+    add_link_options(-fsanitize=address,undefined)
+elseif(MISWOLF_ENABLE_TSAN)
+    add_compile_options(-fsanitize=thread -fno-omit-frame-pointer -O1 -g)
+    add_link_options(-fsanitize=thread)
+endif()
+
+add_subdirectory(dsp_core)
+
+if(ANDROID)
+    # 16KB ELF page-size alignment for Android 15+ devices.
+    add_link_options(-Wl,-z,max-page-size=16384)
+    add_subdirectory(audio_engine)
+endif()
+
+if(MISWOLF_BUILD_TESTS AND NOT ANDROID)
+    enable_testing()
+    add_subdirectory(dsp_core/tests)
+endif()

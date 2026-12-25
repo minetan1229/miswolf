@@ -1,32 +1,14 @@
-# Gradle & Android
 .gradle/
 build/
-**/build/
-local.properties
-*.apk
-*.aab
-*.ap_
-*.dex
-captures/
-.externalNativeBuild/
+*/build/
+cpp/build*/
+cmake-build-*/
 .cxx/
-
-# IDE
+local.properties
 .idea/
 *.iml
-.vscode/
+*.keystore
+*.jks
 .DS_Store
-
-# CMake / Native
-cmake-build-*/
-CMakeFiles/
-CMakeCache.txt
-*.o
-*.a
-*.so
-
-# Local models / audio cache
-*.onnx
-*.pcm
-*.wav
-*.mp3
+__pycache__/
+*.pyc
