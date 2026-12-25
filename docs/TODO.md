@@ -16,7 +16,7 @@ Version: `1.1.0` (Basic Design Frozen)
 ## 詳細設計フェーズ（DD-T01〜DD-T08）
 - [x] DD-T01 (DD-1): データ契約・`ref_features.bin` バイトレイアウト・JNI 境界・エラーコード詳細（5視点検証済・v1.0.0）
 - [x] DD-T02 (DD-2): `cpp/dsp_core` アルゴリズム・具体数式・ポリフェーズ FIR・`ctest` 合成波形テスト詳細（5視点検証済・v1.0.0）
-- [ ] DD-T03 (DD-3): `cpp/audio_engine` 論理×物理状態遷移表・SPSC/ダブルバッファ・3トラックミキサー・4フェーズ校正詳細（5視点検証）
+- [x] DD-T03 (DD-3): `cpp/audio_engine` 論理×物理状態遷移表・SPSC/ダブルバッファ・3トラックミキサー・4フェーズ校正詳細（5視点検証済・v1.0.0）
 - [ ] DD-T04 (DD-4): `core-domain` 全診断ルールカタログ・閾値・1パス `PhraseStats`・`message_key` 日本語辞書詳細（5視点検証）
 - [ ] DD-T05 (DD-5): `ml-separation` モデルマニフェスト・FGS チェックポイント・`ActiveTakeLease`・`ThermalGovernor`・排他詳細（5視点検証）
 - [ ] DD-T06 (DD-6): `app` 全画面 `UiState`/`UiEvent`・NavGraph・Canvas 描画・7種 16:9 図解・Lint/Roborazzi CI 詳細（5視点検証）

@@ -148,6 +148,8 @@ C++ ヘッダ必須 `static_assert`:
 | `-201` | `MW_ERR_AUDIO_OPEN_FAILED` | Oboe 起動失敗 | マイク権限/経路確認案内 |
 | `-202` | `MW_ERR_AUDIO_DISCONNECTED` | デバイス切断 | 安全停止＋録音確定/再試行案内 |
 | `-203` | `MW_ERR_AUDIO_FOCUS_LOST` | フォーカス喪失 | 安全停止 |
+| `-204` | `MW_ERR_AUDIO_ZERO_SILENCE` | 500ms 連続ゼロ無音 | 安全停止＋マイク/ミュート確認案内 |
+| `-205` | `MW_ERR_CALIBRATION_LOW_SNR` | Phase 2 遅延自動計測不可 | 手動メトロノームスライダーへフォールバック |
 | `-301` | `MW_ERR_CRC_MISMATCH` | CRC32 不一致 | `ref_features.bin` オンデマンド再生成 |
 | `-302` | `MW_ERR_VERSION_MISMATCH` | バージョン不一致 | `ref_features.bin` オンデマンド再生成 |
 | `-303` | `MW_ERR_NON_FINITE_DETECTED` | NaN/Inf 検出 | サニタイズ＋Tier-0 棄却 |
@@ -162,9 +164,9 @@ C++ ヘッダ必須 `static_assert`:
    - `nativeCreate(sampleRateHint: Int): Long`（世代付きハンドル返却、`0L` で失敗）
    - `nativeDestroy(handle: Long): Unit`
    - `nativeApplyCalibration(handle: Long, noiseFloorDbfs: Float, latencyOffsetSamples: Long): Int`（`noiseFloorDbfs in [-120.0, 0.0]`, `latencyOffsetSamples in [-48000, +48000]`）
-   - `nativeRunCalibrationPhase(handle: Long, phase: Int, outMetrics: FloatArray): Int`（`@WorkerThread`, `outMetrics.size >= 8`）
+   - `nativeRunCalibrationPhase(handle: Long, phase: Int, outMetrics: FloatArray): Int`（`@WorkerThread`, `outMetrics.size >= 11`）
      - `phase`: `1 = SILENCE_NOISE_FLOOR`, `2 = LATENCY_LOOPBACK`, `3 = CHEST_BASELINE`, `4 = FALSETTO_BASELINE`
-     - `outMetrics[0..7]`: `[0]=noise_floor_dbfs, [1]=floor_clamp_ratio, [2]=latency_offset_samples_f32, [3]=f0_median_midi, [4]=hnr_median_db, [5]=cpp_median_db, [6]=h1_h2_median_db, [7]=rms_median_dbfs`（各フェーズ未使用項目は `0.0f`）
+     - `outMetrics[0..10]`: `[0]=noise_floor_dbfs, [1]=floor_clamp_ratio, [2]=latency_offset_samples_f32, [3]=f0_median_midi, [4]=hnr_median_db, [5]=cpp_median_db, [6]=h1_h2_median_db, [7]=rms_median_dbfs, [8]=f0_p10_midi, [9]=f0_p90_midi, [10]=voiced_duration_ms`（各フェーズ未使用項目は `0.0f`）
    - `nativePollEngineEvent(handle: Long, outEvent: IntArray): Int`（非ブロッキング、`outEvent.size >= 1`、`1` = イベント取得・`outEvent[0]` に `MW_ERR_AUDIO_DISCONNECTED` 等の `mw_status_t`、`0` = イベントなし）
 2. **録音・再生・3トラックミキサー**
    - `nativeStartSolo(handle: Long, outUserPcmPath: String): Int`
