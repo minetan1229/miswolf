@@ -1,0 +1,60 @@
+# TODO.md — miswolf 設計・実装ロードマップ（基本設計・詳細設計・M0〜M4）
+
+Target Repository Path: `TODO.md`
+Version: `1.1.0` (Basic Design Frozen)
+
+## 基本設計フェーズ（完了）
+- [x] T-01 (BD-1): アーキテクチャ・5層モジュール境界
+- [x] T-02 (BD-2): Oboe オーディオエンジン・2層状態機械・キャリブレーション（5視点監査済）
+- [x] T-03 (BD-3): C++17 DSP パイプライン・データ契約（5視点監査済）
+- [x] T-04 (BD-4): 純粋 Kotlin JVM 2層診断ルールエンジン（5視点監査済）
+- [x] T-05 (BD-5): オンデバイス音源分離キャッシュ・ローカル永続化（監査済）
+- [x] T-06 (BD-6): UI / `DESIGN.md`・WCAG AA・60fps Canvas・CI ガードレール（5視点監査済）
+- [x] T-07: BD-1〜BD-6 横断統合レビュー（5視点監査・8件の不整合を統合解消）
+- [x] T-08: 基本設計 Freeze & 初期ガバナンス・設計ドキュメント（`awesome-design-md` 準拠 `DESIGN.md` 含む）・アイコン整備
+
+## 詳細設計フェーズ（DD-T01〜DD-T08）
+- [ ] DD-T01 (DD-1): データ契約・`ref_features.bin` バイトレイアウト・JNI 境界・エラーコード詳細（5視点検証）
+- [ ] DD-T02 (DD-2): `cpp/dsp_core` アルゴリズム・具体数式・ポリフェーズ FIR・`ctest` 合成波形テスト詳細（5視点検証）
+- [ ] DD-T03 (DD-3): `cpp/audio_engine` 論理×物理状態遷移表・SPSC/ダブルバッファ・3トラックミキサー・4フェーズ校正詳細（5視点検証）
+- [ ] DD-T04 (DD-4): `core-domain` 全診断ルールカタログ・閾値・1パス `PhraseStats`・`message_key` 日本語辞書詳細（5視点検証）
+- [ ] DD-T05 (DD-5): `ml-separation` モデルマニフェスト・FGS チェックポイント・`ActiveTakeLease`・`ThermalGovernor`・排他詳細（5視点検証）
+- [ ] DD-T06 (DD-6): `app` 全画面 `UiState`/`UiEvent`・NavGraph・Canvas 描画・7種 16:9 図解・Lint/Roborazzi CI 詳細（5視点検証）
+- [ ] DD-T07: 詳細設計 横断統合レビュー（5視点ナイーブ監査）
+- [ ] DD-T08: 詳細設計 Freeze & `docs/detailed_design/` 出力
+
+## M0: リポジトリ基盤・契約フィクスチャ・CI ハーネス
+- [ ] M0-01: マルチモジュール Gradle / CMake 骨格構築（`cpp/dsp_core`, `cpp/audio_engine`, `core-domain`, `ml-separation`, `app`、`compileSdk=35`, `targetSdk=35`, `minSdk=29`、AGP `>= 8.5.1`, NDK `>= r28`）。
+  - 検証基準: `./gradlew assembleDebug` および Linux CMake ビルドが通ること。
+- [ ] M0-02: `contracts/v1/fixtures/*.json` と `ref_features.bin` バイナリゴールデン定義を作成し、C++ / Kotlin 両側の round-trip テストを実装。
+  - 検証基準: `ignoreUnknownKeys = false` で全フィクスチャが一致し、`NaN`/`Inf` 混入テストが失敗を検知すること。
+- [ ] M0-03: GitHub Actions CI 構築（`ctest` の `ASan+UBSan` / `TSan` 2ジョブ、`:core-domain:test`、detekt/Android Lint 生 `.dp`/`.sp`・絵文字禁止、依存ライセンス MIT/Apache-2.0 検査、16KB `llvm-readelf -l` + `zipalign` 検証、Roborazzi `ubuntu-latest` 骨格）。
+  - 検証基準: 全 CI ジョブがグリーン、および意図的違反ブランチで各ゲートが確実に赤になること。
+
+## M1: C++17 `dsp_core` + Oboe `audio_engine` + 0秒ソロ録音・診断 MVP
+- [ ] M1-01: `cpp/dsp_core` 実装（48kHz / frame=2048 / hop=480 共有 4096 FFT、YIN + 因果平滑化、Banded Viterbi、適応有声マスク、H1-H2/core/jitter/shimmer、`octave_shift`、rhythm cross-corr、ポリフェーズ FIR リサンプラ、ロックフリーリングバッファ）。
+  - 検証基準: 合成波形 `ctest` 全項目が `ASan+UBSan` / `TSan` 両方でパス。
+- [ ] M1-02: `cpp/audio_engine` 実装（2層状態機械、単一非 RT 制御スレッド、48kHz 正規化、`raw_clip_ratio` / `discontinuity_frames` / `non_finite_count`、先読みダブルバッファ再生、4フェーズキャリブレーション）。
+  - 検証基準: 実機/エミュレータで 5 分連続録音時に xrun 0・RT 内 malloc 0、`ErrorDisconnected` / フォーカス喪失時に安全停止すること。
+- [ ] M1-03: `core-domain` 2層診断ルールエンジン実装（Tier-0 厳格評価順、Solo/Karaoke 境界、ファルセット/力み交差抑止、2セクション振分、1パス `O(N)` `PhraseStats`）。
+  - 検証基準: 30,000 フレーム解析が JVM `< 50ms`、ルール順シャッフルテスト 100% 決定性一致。
+- [ ] M1-04: Home / Sing（Solo）/ Calibration モーダル / Diagnosis List（Solo）/ `CorrectionDetail`（Half/Peek・7種 VectorDrawable 図解）実装。
+  - 検証基準: Roborazzi（`360dp`, `1.0x/1.3x`）パス、Sing Canvas 60fps 以上かつ Draw-phase のみ更新（Recomposition 0 回/秒）。
+
+## M2: オンデバイス音源分離（`ml-separation`）とローカルキャッシュ永続化
+- [ ] M2-01: `ml-separation` 実装（ONNX Runtime Mobile XNNPACK EP、`AllowIntraOpSpinning="0"`、マニフェスト駆動 Tukey OLA、`umxhq` デフォルト＋6GB+ 端末向け `htdemucs` オプトイン）。
+  - 検証基準: 3分楽曲の分離が OOM なしで完了し、停止/完了後に ONNX Session メモリが解放されること。
+- [ ] M2-02: `app` 分離 FGS（API 35+ `mediaProcessing` / API 29–34 `dataSync` + `onTimeout` チェックポイント）、`MediaCodec` 順次デコード、`umxhq` 位相整合減算＋`-1 dBFS` 正規化、`ref_features.bin` 原子的保存、`ActiveTakeLease`・2段階削除・512 MiB LRU・`ThermalGovernor`・BD-2 排他制御を実装。
+  - 検証基準: 分離中の録音開始で自動一時停止・チェックポイント再開すること、再生/診断中の LRU 発火で `SIGBUS` が起きないこと、`filesDir/miswolf/` が Auto Backup 除外されていること。
+
+## M3: カラオケ比較モード（3トラックミキサー・同期比較・Growth）
+- [ ] M3-01: Karaoke タブ（SAF インポート、1:1 `cover.webp` 256x256 デコード、フラット幾何フォールバック、永続分離ミニバー）と設定/モデル/キャッシュ管理シート実装。
+  - 検証基準: 一時ファイル削除と分離済み音源削除が明確に分離動作し、10分超ファイルが明示エラーで拒否されること。
+- [ ] M3-02: Sing（Karaoke モード: 青/黄 2D Canvas + 白ハロー、`1.2s→0.5s` クランプ付きブレスキュー、任意 `.lrc` 表示、下部 25% 片手操作）と Diagnosis List（Karaoke Score / Compare タブ、3点 A/B クロスフェーダー＋RMS マッチング＋equal-power 切替、L/R トグル、再試行双方向ループ）実装。
+  - 検証基準: 録音停止から Diagnosis スケルトン遷移 `< 16ms`、解析＋`ImageBitmap` 描画完了 p95 `< 250ms`、`CorrectionDetail` から対象課題付きで Sing へ復帰できること。
+- [ ] M3-03: Growth タブ実装（軽量解析サマリ JSON ベース推移グラフ、PCM 退避済みテイクの安全な履歴閲覧）。
+  - 検証基準: PCM のみ LRU 削除後も Growth 履歴と `baseline_source` が欠損しないこと。
+
+## M4: 実機ハードニング・OSS 公開準備
+- [ ] M4-01: 複数実機（4GB/6GB+ RAM、有線/BT イヤホン、Android 10〜15）でのエンドツーエンド結合試験・熱スロットリング試験・アクセシビリティ検証（`48dp` タップ領域・色覚シミュレーション）。
+- [ ] M4-02: `CONTRIBUTING.md`・`THIRD_PARTY_NOTICES` 整備と v0.1.0 タグ公開。
