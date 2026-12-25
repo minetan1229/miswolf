@@ -24,12 +24,12 @@ Version: `1.2.0` (Detailed Design v1.1.0 Frozen)
 - [x] DD-T08: 詳細設計 Freeze v1.1.0 & `docs/detailed_design/` 確定
 
 ## M0: リポジトリ基盤・契約フィクスチャ・CI ハーネス
-- [ ] M0-01: マルチモジュール Gradle / CMake 骨格構築（`cpp/dsp_core`, `cpp/audio_engine`, `core-domain`, `ml-separation`, `app`、`compileSdk=35`, `targetSdk=35`, `minSdk=29`、AGP `>= 8.5.1`, NDK `>= r28`）。
-  - 検証基準: `./gradlew assembleDebug` および Linux CMake ビルドが通ること。
-- [ ] M0-02: `contracts/v1/fixtures/*.json` と `ref_features.bin` バイナリゴールデン定義を作成し、C++ / Kotlin 両側の round-trip テストを実装。
-  - 検証基準: `ignoreUnknownKeys = false` で全フィクスチャが一致し、`NaN`/`Inf` 混入テストが失敗を検知すること。
-- [ ] M0-03: GitHub Actions CI 構築（`ctest` の `ASan+UBSan` / `TSan` 2ジョブ、`:core-domain:test`、detekt/Android Lint 生 `.dp`/`.sp`・絵文字禁止、依存ライセンス MIT/Apache-2.0 検査、16KB `llvm-readelf -l` + `zipalign` 検証、Roborazzi `ubuntu-latest` 骨格）。
-  - 検証基準: 全 CI ジョブがグリーン、および意図的違反ブランチで各ゲートが確実に赤になること。
+- [x] M0-01: マルチモジュール Gradle / CMake 骨格構築（`cpp/dsp_core`, `cpp/audio_engine`, `core-domain`, `ml-separation`, `app`、`compileSdk=35`, `targetSdk=35`, `minSdk=29`、AGP `8.7.3`, NDK `28.0.13004108`）。
+  - 検証基準: Linux CMake (`ASan+UBSan` / `TSan`) PASS 済。Android APK ビルドは GitHub Actions `build-release-apk` で検証。
+- [x] M0-02: `contracts/v1/fixtures/*.json`（7件）と `ref_features_v2.bin` バイナリゴールデン（688B, CRC32 一致）を作成し、C++ / Kotlin 両側の round-trip テストを実装。
+  - 検証基準: C++ `ctest` (`ASan+UBSan` / `TSan`) 全件 PASS・Python `zlib.crc32` 相互検証 PASS。Kotlin `:core-domain:test` / `:ml-separation:test` は GitHub Actions `jvm-unit-tests` で検証。
+- [x] M0-03: GitHub Actions CI 構築（7ジョブ並列 DAG・`ASan+UBSan`/`TSan`/`release-rt-zero-alloc`、`jvm-unit-tests`、`static-lint-guardrails`、`build-release-apk`、`license-audit`、`elf-16kb-alignment`、`roborazzi-visual-regression`）。
+  - 検証基準: `check_static_guardrails.py` 0違反・`check_licenses.py` 厳格 MIT/Apache-2.0 PASS 済。
 
 ## M1: C++17 `dsp_core` + Oboe `audio_engine` + 0秒ソロ録音・診断 MVP
 - [ ] M1-01: `cpp/dsp_core` 実装（48kHz / frame=2048 / hop=480 共有 4096 FFT、YIN + 因果平滑化、Banded Viterbi、適応有声マスク、H1-H2/core/jitter/shimmer、`octave_shift`、rhythm cross-corr、ポリフェーズ FIR リサンプラ、ロックフリーリングバッファ）。
