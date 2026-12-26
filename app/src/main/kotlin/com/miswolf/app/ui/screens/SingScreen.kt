@@ -2,18 +2,24 @@ package com.miswolf.app.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -35,6 +41,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import com.miswolf.app.R
@@ -58,12 +66,14 @@ fun SingScreen(
     onEvent: (SingUiEvent) -> Unit,
     modifier: Modifier = Modifier,
     onPollFrame: () -> Unit = {},
+    onPickLrcFile: (() -> Unit)? = null,
 ) {
     val colors = MiswolfTokens.colors
     val typography = MiswolfTokens.typography
     val spacing = MiswolfTokens.spacing
     val heights = MiswolfTokens.heights
     val iconSize = MiswolfTokens.iconSize
+    val stroke = MiswolfTokens.stroke
 
     var showDiscardDialog by remember { mutableStateOf(false) }
 
@@ -76,7 +86,8 @@ fun SingScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.canvas),
+            .background(colors.canvas)
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
     ) {
         MiswolfTopAppBar(
             title = topTitle,
@@ -88,6 +99,19 @@ fun SingScreen(
                 }
             },
             actions = {
+                if (state.mode == SingMode.KARAOKE && onPickLrcFile != null) {
+                    TextButton(
+                        onClick = onPickLrcFile,
+                        modifier = Modifier.heightIn(min = heights.touchTargetMin),
+                    ) {
+                        Text(
+                            text = "歌詞",
+                            style = typography.sub,
+                            color = colors.ink,
+                            maxLines = 1,
+                        )
+                    }
+                }
                 TextButton(
                     onClick = { onEvent(SingUiEvent.CycleOctaveShift) },
                     modifier = Modifier.heightIn(min = heights.touchTargetMin),
@@ -143,12 +167,61 @@ fun SingScreen(
             }
         }
 
+        // Compact focus-target strip when retrying a diagnosis finding
+        if (state.focusBannerRuleId != null) {
+            val loopRange = state.abLoopRangeMs
+            val focusText = if (loopRange != null && loopRange.second > loopRange.first) {
+                val startSec = loopRange.first / 1000.0
+                val endSec = loopRange.second / 1000.0
+                String.format(
+                    java.util.Locale.ROOT,
+                    "再試行フォーカス中（%.1fs - %.1fs）",
+                    startSec,
+                    endSec,
+                )
+            } else {
+                "再試行フォーカス中"
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.surface)
+                    .padding(horizontal = spacing.screenMargin, vertical = spacing.xs),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = focusText,
+                    style = typography.sub,
+                    color = colors.inkSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .semantics { liveRegion = LiveRegionMode.Polite },
+                )
+                TextButton(
+                    onClick = { onEvent(SingUiEvent.ClearAbLoop) },
+                    modifier = Modifier.heightIn(min = heights.touchTargetMin),
+                ) {
+                    Text(
+                        text = "解除",
+                        style = typography.sub,
+                        color = colors.brand,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+
         // Draw-phase-only karaoke stage canvas
         SingCanvas(
             frameState = frameState,
             isActive = state.isRecording,
             thermalLevel = state.thermalWarning,
             onPollFrame = onPollFrame,
+            showNuanceMarkers = state.showNuanceMarkers,
+            isKaraokeMode = state.mode == SingMode.KARAOKE,
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
@@ -231,16 +304,64 @@ fun SingScreen(
                 }
             }
 
+            val abLoopActive = state.abLoopRangeMs != null
             IconButton(
                 onClick = { onEvent(SingUiEvent.ToggleAbLoop) },
-                modifier = Modifier.size(heights.touchTargetMin),
+                modifier = Modifier
+                    .size(heights.touchTargetMin)
+                    .then(
+                        if (abLoopActive) {
+                            Modifier
+                                .background(colors.surface, CircleShape)
+                                .border(stroke.standard, colors.brand, CircleShape)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .semantics {
+                        role = Role.Checkbox
+                        toggleableState = ToggleableState(abLoopActive)
+                    },
             ) {
                 Icon(
                     painter = painterResource(R.drawable.ic_loop),
-                    contentDescription = if (state.abLoopRangeMs != null) "A/B ループを解除" else "A/B ループ切替",
-                    tint = if (state.abLoopRangeMs != null) colors.brand else colors.ink,
+                    contentDescription = if (abLoopActive) "A/B ループを解除" else "A/B ループ切替",
+                    tint = if (abLoopActive) colors.brand else colors.ink,
                     modifier = Modifier.size(iconSize.lg),
                 )
+            }
+
+            if (state.mode == SingMode.KARAOKE) {
+                val nuanceActive = state.showNuanceMarkers
+                IconButton(
+                    onClick = { onEvent(SingUiEvent.ToggleNuanceMarkers) },
+                    modifier = Modifier
+                        .size(heights.touchTargetMin)
+                        .then(
+                            if (nuanceActive) {
+                                Modifier
+                                    .background(colors.surface, CircleShape)
+                                    .border(stroke.standard, colors.brand, CircleShape)
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .semantics {
+                            role = Role.Checkbox
+                            toggleableState = ToggleableState(nuanceActive)
+                        },
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_tune),
+                        contentDescription = if (nuanceActive) {
+                            "ニュアンスマーカーを非表示"
+                        } else {
+                            "ニュアンスマーカーを表示"
+                        },
+                        tint = if (nuanceActive) colors.brand else colors.inkMuted,
+                        modifier = Modifier.size(iconSize.lg),
+                    )
+                }
             }
         }
     }

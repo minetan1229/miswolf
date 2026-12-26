@@ -12,17 +12,12 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.heading
@@ -183,7 +178,6 @@ fun MiswolfNavHost(
             val singViewModel: SingViewModel = viewModel(factory = singFactory)
             val state by singViewModel.uiState.collectAsState()
             val lifecycleOwner = LocalLifecycleOwner.current
-            var showDiscardDialog by rememberSaveable { mutableStateOf(false) }
 
             LaunchedEffect(lifecycleOwner) {
                 lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -200,7 +194,6 @@ fun MiswolfNavHost(
                 effects = singViewModel.effects,
                 navController = navController,
                 onShowMessage = onShowMessage,
-                onShowDiscardRecordingDialog = { showDiscardDialog = true },
                 onNavigateRoute = { route ->
                     if (route is DiagnosisRoute) {
                         navController.navigate(route) {
@@ -215,27 +208,12 @@ fun MiswolfNavHost(
                 },
             )
 
-            if (showDiscardDialog) {
-                AlertDialog(
-                    onDismissRequest = { showDiscardDialog = false },
-                    title = { Text(text = "録音を破棄しますか？") },
-                    text = { Text(text = "録音中のデータは保存されずに破棄されます。") },
-                    confirmButton = {
-                        TextButton(
-                            onClick = {
-                                showDiscardDialog = false
-                                singViewModel.onEvent(SingUiEvent.ConfirmDiscardOnBack)
-                            },
-                        ) {
-                            Text(text = "破棄して戻る")
-                        }
-                    },
-                    dismissButton = {
-                        TextButton(onClick = { showDiscardDialog = false }) {
-                            Text(text = "続ける")
-                        }
-                    },
-                )
+            val lrcPickerLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocument(),
+            ) { uri ->
+                if (uri != null) {
+                    singViewModel.loadLrcFromUri(context, uri)
+                }
             }
 
             SingScreen(
@@ -243,6 +221,13 @@ fun MiswolfNavHost(
                 frameState = singViewModel.frameState,
                 onEvent = singViewModel::onEvent,
                 onPollFrame = singViewModel::pollRealtimeFrame,
+                onPickLrcFile = {
+                    runCatching {
+                        lrcPickerLauncher.launch(arrayOf("text/*", "*/*"))
+                    }.onFailure {
+                        onShowMessage("歌詞ファイル選択アプリが見つかりません")
+                    }
+                },
             )
         }
 
@@ -282,6 +267,7 @@ fun MiswolfNavHost(
 
             DiagnosisScreen(
                 state = state,
+                waveformHolder = diagnosisViewModel.waveformHolder,
                 onEvent = { event ->
                     if (event is DiagnosisUiEvent.ClickOpenCalibration) {
                         onOpenCalibration()

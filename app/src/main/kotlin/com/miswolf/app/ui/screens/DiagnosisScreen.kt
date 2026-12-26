@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,10 +19,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -39,7 +42,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,6 +56,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import com.miswolf.app.R
 import com.miswolf.app.diagnostics.MessageKeyResolver
+import com.miswolf.app.ui.components.DiagnosisWaveformHolder
+import com.miswolf.app.ui.components.DiagnosisWaveformView
 import com.miswolf.app.ui.components.MiswolfCard
 import com.miswolf.app.ui.components.MiswolfPrimaryButton
 import com.miswolf.app.ui.components.MiswolfSecondaryButton
@@ -76,6 +83,7 @@ fun DiagnosisScreen(
     state: DiagnosisUiState,
     onEvent: (DiagnosisUiEvent) -> Unit,
     modifier: Modifier = Modifier,
+    waveformHolder: DiagnosisWaveformHolder? = null,
 ) {
     val colors = MiswolfTokens.colors
     val typography = MiswolfTokens.typography
@@ -86,7 +94,8 @@ fun DiagnosisScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.canvas),
+            .background(colors.canvas)
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
     ) {
         MiswolfTopAppBar(
             title = "診断結果",
@@ -98,6 +107,7 @@ fun DiagnosisScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
+                        .navigationBarsPadding()
                         .padding(horizontal = spacing.screenMargin, vertical = spacing.xl),
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -116,6 +126,7 @@ fun DiagnosisScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
+                        .navigationBarsPadding()
                         .padding(horizontal = spacing.screenMargin, vertical = spacing.xl),
                     verticalArrangement = Arrangement.Center,
                 ) {
@@ -196,6 +207,7 @@ fun DiagnosisScreen(
                     state = state,
                     resolver = resolver,
                     onEvent = onEvent,
+                    waveformHolder = waveformHolder,
                 )
             }
         }
@@ -208,6 +220,7 @@ private fun DiagnosisReadyContent(
     state: DiagnosisUiState.Ready,
     resolver: MessageKeyResolver,
     onEvent: (DiagnosisUiEvent) -> Unit,
+    waveformHolder: DiagnosisWaveformHolder? = null,
 ) {
     val colors = MiswolfTokens.colors
     val typography = MiswolfTokens.typography
@@ -288,19 +301,27 @@ private fun DiagnosisReadyContent(
 
             when (state.selectedTab) {
                 DiagnosisTab.COMPARE -> {
-                    // Compact waveform compare strip
+                    // Draw-phase waveform compare strip with tap-to-seek
                     MiswolfCard(containerColor = colors.stageBg) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(heights.waveformHeight),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = if (state.hasUserPcm) "比較波形プレビュー" else "音声データ退避済み",
-                                style = typography.sub,
-                                color = colors.voiceHitLine,
+                        if (waveformHolder != null) {
+                            DiagnosisWaveformView(
+                                holder = waveformHolder,
+                                hasUserPcm = state.hasUserPcm,
+                                onSeekMs = { onEvent(DiagnosisUiEvent.SeekTo(it)) },
                             )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(heights.waveformHeight),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = if (state.hasUserPcm) "比較波形プレビュー" else "音声データ退避済み",
+                                    style = typography.sub,
+                                    color = colors.voiceHitLine,
+                                )
+                            }
                         }
                     }
 
@@ -309,15 +330,15 @@ private fun DiagnosisReadyContent(
                     // CompareMixPreset + L/R split chips using FlowRow for 360dp x 1.3x fontScale
                     val mixLabels = remember {
                         listOf(
-                            CompareMixPreset.REF_ONLY to "お手本",
-                            CompareMixPreset.BALANCED to "バランス",
-                            CompareMixPreset.USER_ONLY to "自分の声",
+                            CompareMixPreset.REF_ONLY to "原曲",
+                            CompareMixPreset.BALANCED to "50:50",
+                            CompareMixPreset.USER_ONLY to "自分",
                         )
                     }
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(spacing.sm),
-                        verticalArrangement = Arrangement.spacedBy(spacing.xs),
+                        verticalArrangement = Arrangement.spacedBy(spacing.md),
                     ) {
                         mixLabels.forEach { (preset, label) ->
                             FilterChip(
@@ -330,7 +351,8 @@ private fun DiagnosisReadyContent(
                                         maxLines = 1,
                                     )
                                 },
-                                enabled = state.hasUserPcm,
+                                enabled = state.hasUserPcm && state.hasSongAudio,
+                                modifier = Modifier.heightIn(min = heights.touchTargetMin),
                             )
                         }
                         FilterChip(
@@ -343,7 +365,18 @@ private fun DiagnosisReadyContent(
                                     maxLines = 1,
                                 )
                             },
-                            enabled = state.hasUserPcm,
+                            enabled = state.hasUserPcm && state.hasSongAudio,
+                            modifier = Modifier.heightIn(min = heights.touchTargetMin),
+                        )
+                    }
+                    if (state.hasUserPcm) {
+                        Spacer(modifier = Modifier.height(spacing.xs))
+                        Text(
+                            text = "equal-power 切替・RMS 自動補正有効",
+                            style = typography.nav,
+                            color = colors.inkMuted,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
 
@@ -355,7 +388,7 @@ private fun DiagnosisReadyContent(
                         expanded = priorityExpanded,
                         onClick = { onEvent(DiagnosisUiEvent.ToggleSection(FindingCategory.PRIORITY)) },
                     )
-                    if (priorityExpanded || state.expandedSections.isEmpty()) {
+                    if (priorityExpanded) {
                         Spacer(modifier = Modifier.height(spacing.sm))
                         if (state.summary.priorityIssues.isEmpty()) {
                             Text(
@@ -540,6 +573,9 @@ private fun DiagnosisReadyContent(
             isAbLoopPlaying = state.isPlaying,
             resolver = resolver,
             onEvent = onEvent,
+            hasUserPcm = state.hasUserPcm,
+            hasSongAudio = state.hasSongAudio,
+            songId = state.summary.songId,
         )
     }
 }
@@ -693,6 +729,9 @@ fun CorrectionDetailSheet(
     isAbLoopPlaying: Boolean = false,
     resolver: MessageKeyResolver = remember { MessageKeyResolver() },
     onEvent: (DiagnosisUiEvent) -> Unit,
+    hasUserPcm: Boolean = true,
+    hasSongAudio: Boolean = true,
+    songId: String? = null,
 ) {
     val colors = MiswolfTokens.colors
     val typography = MiswolfTokens.typography
@@ -702,10 +741,11 @@ fun CorrectionDetailSheet(
     val guideCopy = remember(finding.ruleId) { resolver.guideCopyForRule(finding.ruleId) }
     val illusId = remember(finding.ruleId) { resolver.illustrationForRule(finding.ruleId) }
     val resolvedMessage = remember(finding) { resolver.resolve(finding.messageKey, finding.params) }
+    val latestIsPlaying by rememberUpdatedState(isAbLoopPlaying)
 
     DisposableEffect(Unit) {
         onDispose {
-            if (isAbLoopPlaying) {
+            if (latestIsPlaying) {
                 onEvent(DiagnosisUiEvent.ToggleAbLoopPlayback)
             }
         }
@@ -721,7 +761,6 @@ fun CorrectionDetailSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
                 .padding(horizontal = spacing.screenMargin, vertical = spacing.md),
         ) {
             // 1. Title
@@ -784,12 +823,14 @@ fun CorrectionDetailSheet(
             MiswolfSecondaryButton(
                 text = if (isAbLoopPlaying) "A/B ループを停止" else "A/B ループで聴く",
                 onClick = { onEvent(DiagnosisUiEvent.ToggleAbLoopPlayback) },
+                enabled = hasUserPcm || isAbLoopPlaying,
             )
             Spacer(modifier = Modifier.height(spacing.sm))
             MiswolfPrimaryButton(
-                text = "このフレーズを練習",
+                text = "この課題で再試行",
                 onClick = { onEvent(DiagnosisUiEvent.RetryWithFocus(finding)) },
                 containerColor = colors.brand,
+                enabled = hasSongAudio || songId == null,
             )
 
             Spacer(modifier = Modifier.height(spacing.lg))

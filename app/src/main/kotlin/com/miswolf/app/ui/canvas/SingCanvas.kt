@@ -64,6 +64,8 @@ fun SingCanvas(
     thermalLevel: ThermalLevel,
     onPollFrame: () -> Unit,
     modifier: Modifier = Modifier,
+    showNuanceMarkers: Boolean = false,
+    isKaraokeMode: Boolean = true,
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val currentOnPollFrame by rememberUpdatedState(onPollFrame)
@@ -191,6 +193,7 @@ fun SingCanvas(
 
                 onDrawBehind {
                     // Read drawTick ONLY inside DrawScope so Compose skips recomposition (0/s).
+                    @Suppress("UNUSED_VARIABLE")
                     val currentTick = drawTick.longValue
                     val latestMs = frameState.latestDisplayFrame / SingCanvasFrameState.FRAMES_PER_MS
                     val windowStartMs = latestMs - VISIBLE_WINDOW_MS.toLong()
@@ -209,44 +212,104 @@ fun SingCanvas(
                         )
                     }
 
-                    // 3. Static guide note bars (fill + stroke)
-                    val topLeft0 = Offset(guideStart0, guideY0)
-                    val size0 = Size(minOf(guideW0, widthPx - guideStart0), barHeightPx)
-                    drawRoundRect(guideBarFill, topLeft0, size0, cornerRadius)
-                    drawRoundRect(guideBarStroke, topLeft0, size0, cornerRadius, style = guideStrokeStyle)
+                    // 3. Guide note bars (Karaoke mode only; Solo omits static guide bars per DESIGN.md §4)
+                    if (isKaraokeMode) {
+                        frameState.syncGuideWindow(latestMs)
+                    }
+                    val guideNoteCount = if (isKaraokeMode) frameState.guideNoteCount else 0
+                    val usePageWindow = isKaraokeMode && guideNoteCount > 0
+                    val pageStart = if (usePageWindow) frameState.currentPageStartMs else windowStartMs
+                    val pageEnd = if (usePageWindow) {
+                        frameState.currentPageEndMs
+                    } else {
+                        windowStartMs + VISIBLE_WINDOW_MS.toLong()
+                    }
+                    val pageSpan = maxOf(1L, pageEnd - pageStart)
+                    val activeStartMs = if (usePageWindow) pageStart else windowStartMs
+                    val activePxPerMs = if (usePageWindow) widthPx / pageSpan.toFloat() else pxPerMs
+                    val activePlayheadX = if (usePageWindow) {
+                        ((latestMs - pageStart).toFloat() / pageSpan.toFloat() * widthPx).coerceIn(0f, widthPx)
+                    } else {
+                        playheadX
+                    }
 
-                    val topLeft1 = Offset(guideStart1, guideY1)
-                    val size1 = Size(minOf(guideW1, widthPx - guideStart1), barHeightPx)
-                    drawRoundRect(guideBarFill, topLeft1, size1, cornerRadius)
-                    drawRoundRect(guideBarStroke, topLeft1, size1, cornerRadius, style = guideStrokeStyle)
+                    if (isKaraokeMode) {
+                        if (guideNoteCount > 0) {
+                            val gStarts = frameState.guideStartMs
+                            val gEnds = frameState.guideEndMs
+                            val gMidis = frameState.guideMidi
+                            for (i in 0 until guideNoteCount) {
+                                val gsMs = gStarts[i]
+                                if (gsMs > pageEnd) break
+                                val geMs = gEnds[i]
+                                if (geMs < pageStart) continue
+                                val sx = ((gsMs - pageStart) * activePxPerMs).coerceIn(0f, widthPx)
+                                val ex = ((geMs - pageStart) * activePxPerMs).coerceIn(sx, widthPx)
+                                val barW = minOf(maxOf(ex - sx, minBarWidthPx), widthPx - sx)
+                                if (barW <= 0f) continue
+                                val barY = midiToY(gMidis[i]) - barHeightPx * 0.5f
+                                val topLeft = Offset(sx, barY)
+                                val barSize = Size(barW, barHeightPx)
+                                drawRoundRect(guideBarFill, topLeft, barSize, cornerRadius)
+                                drawRoundRect(guideBarStroke, topLeft, barSize, cornerRadius, style = guideStrokeStyle)
+                            }
+                        } else {
+                            val topLeft0 = Offset(guideStart0, guideY0)
+                            val size0 = Size(minOf(guideW0, widthPx - guideStart0), barHeightPx)
+                            drawRoundRect(guideBarFill, topLeft0, size0, cornerRadius)
+                            drawRoundRect(guideBarStroke, topLeft0, size0, cornerRadius, style = guideStrokeStyle)
 
-                    val topLeft2 = Offset(guideStart2, guideY2)
-                    val size2 = Size(minOf(guideW2, widthPx - guideStart2), barHeightPx)
-                    drawRoundRect(guideBarFill, topLeft2, size2, cornerRadius)
-                    drawRoundRect(guideBarStroke, topLeft2, size2, cornerRadius, style = guideStrokeStyle)
+                            val topLeft1 = Offset(guideStart1, guideY1)
+                            val size1 = Size(minOf(guideW1, widthPx - guideStart1), barHeightPx)
+                            drawRoundRect(guideBarFill, topLeft1, size1, cornerRadius)
+                            drawRoundRect(guideBarStroke, topLeft1, size1, cornerRadius, style = guideStrokeStyle)
+
+                            val topLeft2 = Offset(guideStart2, guideY2)
+                            val size2 = Size(minOf(guideW2, widthPx - guideStart2), barHeightPx)
+                            drawRoundRect(guideBarFill, topLeft2, size2, cornerRadius)
+                            drawRoundRect(guideBarStroke, topLeft2, size2, cornerRadius, style = guideStrokeStyle)
+                        }
+                    }
 
                     // 4 & 5. Clip RLE + voice trace to playhead and early-break past latestMs
-                    clipRect(left = 0f, top = 0f, right = playheadX, bottom = heightPx) {
-                        // 4. RLE hit/miss voice highlight bars along current lane
+                    clipRect(left = 0f, top = 0f, right = activePlayheadX, bottom = heightPx) {
+                        // 4. RLE hit/miss voice highlight bars with CVD dual-encoding (zero alloc)
                         val spanCount = frameState.rleSpanCount
                         val spans = frameState.rleSpans
                         val rleBarTop = heightPx * 0.88f
                         val rleBarH = (heightPx * 0.045f).coerceAtLeast(standardPx * 2f)
+                        val missBarTop = rleBarTop + rleBarH * 0.5f
+                        val missBarH = rleBarH * 0.5f
+                        val dashW = (standardPx * 3f).coerceAtLeast(1f)
+                        val dashStep = (standardPx * 5f).coerceAtLeast(2f)
                         for (i in 0 until spanCount) {
                             val base = i * 3
                             val sMs = spans[base]
                             if (sMs > latestMs) break
                             val eMs = spans[base + 1]
                             val matched = spans[base + 2] == 1
-                            if (eMs < windowStartMs) continue
-                            val sx = ((sMs - windowStartMs) * pxPerMs).coerceIn(0f, playheadX)
-                            val ex = ((eMs - windowStartMs) * pxPerMs).coerceIn(0f, playheadX)
+                            if (eMs < activeStartMs) continue
+                            val sx = ((sMs - activeStartMs) * activePxPerMs).coerceIn(0f, activePlayheadX)
+                            val ex = ((eMs - activeStartMs) * activePxPerMs).coerceIn(0f, activePlayheadX)
                             if (ex > sx) {
-                                drawRect(
-                                    color = if (matched) karaokeHit else voiceMissLine,
-                                    topLeft = Offset(sx, rleBarTop),
-                                    size = Size(ex - sx, rleBarH),
-                                )
+                                if (matched) {
+                                    drawRect(
+                                        color = karaokeHit,
+                                        topLeft = Offset(sx, rleBarTop),
+                                        size = Size(ex - sx, rleBarH),
+                                    )
+                                } else {
+                                    var dashX = sx
+                                    while (dashX < ex) {
+                                        val segW = minOf(dashW, ex - dashX)
+                                        drawRect(
+                                            color = voiceMissLine,
+                                            topLeft = Offset(dashX, missBarTop),
+                                            size = Size(segW, missBarH),
+                                        )
+                                        dashX += dashStep
+                                    }
+                                }
                             }
                         }
 
@@ -277,10 +340,10 @@ fun SingCanvas(
                                     hasPrev = false
                                     continue
                                 }
-                                if (tMs < windowStartMs) continue
+                                if (tMs < activeStartMs) continue
                                 val isMatched = (frameFlags and SingCanvasFrameState.FLAG_MATCHED.toInt()) != 0
                                 val isPitchHigh = (frameFlags and SingCanvasFrameState.FLAG_PITCH_HIGH.toInt()) != 0
-                                val x = ((tMs - windowStartMs) * pxPerMs).coerceIn(0f, playheadX)
+                                val x = ((tMs - activeStartMs) * activePxPerMs).coerceIn(0f, activePlayheadX)
                                 val y = midiToY(frameState.midiValues[idx])
 
                                 if (isMatched) {
@@ -323,6 +386,13 @@ fun SingCanvas(
                                     radius = voicePx * 1.8f,
                                     center = Offset(prevX, prevY),
                                 )
+                                if (showNuanceMarkers && lastMatched) {
+                                    drawCircle(
+                                        color = nuanceMarker,
+                                        radius = standardPx * 1.4f,
+                                        center = Offset(prevX, prevY - voicePx * 2.4f),
+                                    )
+                                }
                                 if (!lastMatched) {
                                     triPath.reset()
                                     val ty = if (lastPitchHigh) {
@@ -348,26 +418,35 @@ fun SingCanvas(
                         }
                     }
 
-                    // 6. Breath cue indicator near playhead (primitive Float, zero boxing)
-                    val cueProgress = SingCanvasFrameState.computeBreathCueProgress(
-                        nextPhraseStartMs = ((latestMs / 4000L) + 1L) * 4000L,
-                        currentMs = latestMs,
-                        gapMs = 800L,
-                    )
-                    if (cueProgress >= 0f && currentTick >= 0L) {
-                        val cueMaxW = widthPx * 0.16f
-                        val cueY = heightPx * 0.1f
-                        breathPath.reset()
-                        breathPath.moveTo(playheadX - cueMaxW * (1f - cueProgress), cueY)
-                        breathPath.lineTo(playheadX, cueY)
-                        drawPath(breathPath, color = nuanceMarker, style = nuanceStyle)
+                    // 6. Breath cue indicator near playhead (Karaoke mode only)
+                    if (isKaraokeMode) {
+                        val guideTrack = frameState.activeGuideTrack
+                        val hasRealCue = guideTrack != null &&
+                            guideTrack.findNextBreathCue(latestMs, frameState.breathCueScratch)
+                        val cueProgress = if (hasRealCue) {
+                            SingCanvasFrameState.computeBreathCueProgress(
+                                nextPhraseStartMs = frameState.breathCueScratch[0],
+                                currentMs = latestMs,
+                                gapMs = frameState.breathCueScratch[1],
+                            )
+                        } else {
+                            -1.0f
+                        }
+                        if (cueProgress >= 0f) {
+                            val cueMaxW = widthPx * 0.16f
+                            val cueY = heightPx * 0.1f
+                            breathPath.reset()
+                            breathPath.moveTo(activePlayheadX - cueMaxW * (1f - cueProgress), cueY)
+                            breathPath.lineTo(activePlayheadX, cueY)
+                            drawPath(breathPath, color = nuanceMarker, style = nuanceStyle)
+                        }
                     }
 
                     // 7. Playhead cursor line
                     drawLine(
                         color = playheadColor,
-                        start = Offset(playheadX, 0f),
-                        end = Offset(playheadX, heightPx),
+                        start = Offset(activePlayheadX, 0f),
+                        end = Offset(activePlayheadX, heightPx),
                         strokeWidth = standardPx,
                     )
                 }

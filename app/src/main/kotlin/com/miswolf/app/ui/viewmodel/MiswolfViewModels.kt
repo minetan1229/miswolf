@@ -12,8 +12,13 @@ import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.CreationExtras
 import androidx.navigation.toRoute
+import com.miswolf.app.diagnosis.CompareMixCalculator
+import com.miswolf.app.diagnosis.DiagnosisAnalysisPipeline
 import com.miswolf.app.diagnostics.DiagnosticRingLogger
 import com.miswolf.app.diagnostics.MessageKeyResolver
+import com.miswolf.app.karaoke.KaraokeGuideTrack
+import com.miswolf.app.karaoke.LrcParser
+import com.miswolf.app.karaoke.LrcTrack
 import com.miswolf.app.karaoke.SafAudioMetadata
 import com.miswolf.app.nativebridge.AudioEngineGateway
 import com.miswolf.app.nativebridge.MwStatus
@@ -25,6 +30,8 @@ import com.miswolf.app.storage.JsonFileLruIndexStore
 import com.miswolf.app.storage.MiswolfStorageLayout
 import com.miswolf.app.storage.StorageLruManager
 import com.miswolf.app.ui.canvas.SingCanvasFrameState
+import com.miswolf.app.ui.components.DiagnosisWaveformHolder
+import com.miswolf.app.ui.components.generateWaveformImageBitmap
 import com.miswolf.app.ui.navigation.AbLoopClamp
 import com.miswolf.app.ui.navigation.DiagnosisRoute
 import com.miswolf.app.ui.navigation.SingMode
@@ -55,9 +62,12 @@ import com.miswolf.app.ui.state.SongListItem
 import com.miswolf.app.ui.state.ThermalLevel
 import com.miswolf.app.ui.state.UiEffect
 import com.miswolf.domain.contracts.DiagnosisSummaryDto
+import com.miswolf.domain.contracts.ExtractedFeaturesDto
 import com.miswolf.domain.contracts.FindingCategory
 import com.miswolf.domain.contracts.FindingDto
 import java.io.File
+import java.io.FileInputStream
+import java.nio.file.Files
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
@@ -246,9 +256,17 @@ class SingViewModel(
     private var engineHandle: Long = 0L
     private val activeLease = AtomicReference<LeaseToken?>(null)
     private var eventPollJob: Job? = null
+    private var loadLrcJob: Job? = null
     private var currentMediaFrame: Long = 0L
     private var lastEmittedErrorCode: Int = 0
     private var isUiStarted: Boolean = true
+
+    @Volatile
+    private var activeLrcTrack: LrcTrack? = null
+    private var activeGuideTrack: KaraokeGuideTrack? = null
+
+    @Volatile
+    private var lastLyricLine: String? = null
 
     private val route: SingRoute? = runCatching { savedStateHandle.toRoute<SingRoute>() }.getOrNull()
     private val initialMode: SingMode = route?.mode ?: readSavedMode()
@@ -287,6 +305,77 @@ class SingViewModel(
     init {
         if (initialMode == SingMode.KARAOKE && !initialSongId.isNullOrBlank()) {
             acquireLease()
+            loadKaraokeAssets(initialSongId)
+        }
+    }
+
+    fun setGuideTrack(track: KaraokeGuideTrack?) {
+        activeGuideTrack = track
+        frameState.setGuideTrack(track)
+    }
+
+    fun loadKaraokeAssets(songId: String) {
+        val layout = storageLayout ?: return
+        loadLrcJob?.cancel()
+        loadLrcJob = viewModelScope.launch(Dispatchers.IO) {
+            val lrcTrack = runCatching {
+                val safeSongId = MiswolfStorageLayout.requireSafeSegment(songId, "songId")
+                val songDir = layout.songDir(safeSongId)
+                if (!songDir.isDirectory || Files.isSymbolicLink(songDir.toPath())) {
+                    return@runCatching null
+                }
+                val lrcFile = File(songDir, LYRICS_LRC_FILE)
+                if (!lrcFile.isFile || Files.isSymbolicLink(lrcFile.toPath())) {
+                    return@runCatching null
+                }
+                val parsed = FileInputStream(lrcFile).use { stream ->
+                    val buffer = ByteArray(LrcParser.MAX_LRC_BYTES + 1)
+                    var total = 0
+                    while (total < buffer.size) {
+                        val read = stream.read(buffer, total, buffer.size - total)
+                        if (read <= 0) break
+                        total += read
+                    }
+                    if (total == 0 || total > LrcParser.MAX_LRC_BYTES) {
+                        return@use null
+                    }
+                    LrcParser.parse(String(buffer, 0, total, Charsets.UTF_8))
+                }
+                if (parsed == null || parsed.isEmpty) null else parsed
+            }.getOrNull()
+            if (lrcTrack != null) {
+                activeLrcTrack = lrcTrack
+                lastLyricLine = null
+            }
+        }
+    }
+
+    fun loadLrcFromUri(context: Context, uri: Uri) {
+        val appContext = context.applicationContext
+        loadLrcJob?.cancel()
+        loadLrcJob = viewModelScope.launch(Dispatchers.IO) {
+            val parsed = runCatching {
+                appContext.contentResolver.openInputStream(uri)?.use { stream ->
+                    val buffer = ByteArray(LrcParser.MAX_LRC_BYTES + 1)
+                    var total = 0
+                    while (total < buffer.size) {
+                        val read = stream.read(buffer, total, buffer.size - total)
+                        if (read <= 0) break
+                        total += read
+                    }
+                    if (total == 0 || total > LrcParser.MAX_LRC_BYTES) {
+                        return@use null
+                    }
+                    LrcParser.parse(String(buffer, 0, total, Charsets.UTF_8))
+                }
+            }.getOrNull()
+            if (parsed != null && !parsed.isEmpty) {
+                activeLrcTrack = parsed
+                lastLyricLine = null
+                _effects.trySend(UiEffect.ShowSnackbar("歌詞を読み込みました"))
+            } else {
+                _effects.trySend(UiEffect.ShowSnackbar("有効な歌詞ファイル(.lrc)を読み込めませんでした"))
+            }
         }
     }
 
@@ -312,17 +401,31 @@ class SingViewModel(
         val clipping = frameState.jniPitch[5] > 0.5f
         val discontinuity = frameState.jniPitch[6] > 0.5f
         currentMediaFrame = mediaFramePos
+        val currentMs = mediaFramePos / FRAMES_PER_MS
+        val guideTrack = activeGuideTrack
+        val guideMidi = guideTrack?.findGuideMidiAt(currentMs) ?: Float.NaN
+        val tuningOffsetCent = guideTrack?.tuningOffsetCent ?: 0.0f
         frameState.ingestRealtimeFrame(
             mediaFramePos = mediaFramePos,
             dspFrameSeq = dspFrameSeq,
             smoothedF0Midi = smoothedF0Midi,
             voiced = voiced,
             latencyOffsetSamples = 0L,
-            guideMidi = Float.NaN,
+            guideMidi = guideMidi,
+            tuningOffsetCent = tuningOffsetCent,
             octaveShift = _uiState.value.octaveShift,
             clipping = clipping,
             discontinuity = discontinuity,
         )
+        val lrcTrack = activeLrcTrack
+        if (lrcTrack != null) {
+            val displayMs = frameState.latestDisplayFrame / FRAMES_PER_MS
+            val resolvedLine = lrcTrack.findLineAt(displayMs)
+            if (resolvedLine != lastLyricLine) {
+                lastLyricLine = resolvedLine
+                _uiState.update { it.copy(currentLyricLine = resolvedLine) }
+            }
+        }
     }
 
     fun updateThermalLevel(level: ThermalLevel) {
@@ -446,7 +549,7 @@ class SingViewModel(
                     if (userPcmPath != null) {
                         gateway.startSolo(engineHandle, userPcmPath)
                     } else {
-                        MwStatus.ERR_BAD_ARG
+                        MwStatus.ERR_INVALID_ARG
                     }
                 }
                 SingMode.KARAOKE -> {
@@ -480,7 +583,7 @@ class SingViewModel(
                             startMediaFrame = startFrame,
                         )
                     } else {
-                        MwStatus.ERR_BAD_ARG
+                        MwStatus.ERR_INVALID_ARG
                     }
                 }
             }
@@ -590,6 +693,8 @@ class SingViewModel(
     private fun generateTakeId(): String = UUID.randomUUID().toString()
 
     override fun onCleared() {
+        loadLrcJob?.cancel()
+        loadLrcJob = null
         stopEventPolling()
         releaseLeaseSynchronously()
         if (engineHandle != 0L) {
@@ -601,6 +706,7 @@ class SingViewModel(
 
     companion object {
         private const val TAG = "SingViewModel"
+        private const val LYRICS_LRC_FILE = "lyrics.lrc"
         const val KEY_MODE = "mode"
         const val KEY_SONG_ID = "songId"
         const val KEY_SONG_TITLE = "songTitle"
@@ -645,10 +751,18 @@ class DiagnosisViewModel(
         storageLayout = null,
     )
 
+    /**
+     * Draw-phase-only waveform state holder kept strictly outside `StateFlow`.
+     */
+    val waveformHolder: DiagnosisWaveformHolder = DiagnosisWaveformHolder()
+
     private val resolver = MessageKeyResolver(logger)
+    private val analysisPipeline = DiagnosisAnalysisPipeline()
     private val pollEventBuffer = IntArray(2)
     private val stopCounts = LongArray(4)
     private val stopRatios = FloatArray(6)
+    private var refRmsDbfs: Float = Float.NaN
+    private var userRmsDbfs: Float = Float.NaN
 
     private val route: DiagnosisRoute? = runCatching { savedStateHandle.toRoute<DiagnosisRoute>() }.getOrNull()
     private val takeId: String = route?.takeId ?: savedStateHandle.get<String>(KEY_TAKE_ID).orEmpty()
@@ -658,6 +772,7 @@ class DiagnosisViewModel(
     private var engineHandle: Long = 0L
     private val activeLease = AtomicReference<LeaseToken?>(null)
     private var eventPollJob: Job? = null
+    private var analysisJob: Job? = null
     private var totalDurationMs: Long = DEFAULT_TOTAL_DURATION_MS
     private var isAbLoopPlaying: Boolean = false
     private var lastEmittedErrorCode: Int = 0
@@ -694,9 +809,11 @@ class DiagnosisViewModel(
         hasSongAudio: Boolean = summary.songId != null,
     ) {
         this.totalDurationMs = totalDurationMs.coerceAtLeast(1L)
+        waveformHolder.totalDurationMs.longValue = this.totalDurationMs
+        val defaultTab = if (mode == SingMode.SOLO) DiagnosisTab.SCORE else DiagnosisTab.COMPARE
         val savedTab = savedStateHandle.get<String>(KEY_SELECTED_TAB)
             ?.let { runCatching { DiagnosisTab.valueOf(it) }.getOrNull() }
-            ?: DiagnosisTab.COMPARE
+            ?: defaultTab
         val savedPreset = savedStateHandle.get<String>(KEY_MIX_PRESET)
             ?.let { runCatching { CompareMixPreset.valueOf(it) }.getOrNull() }
             ?: CompareMixPreset.BALANCED
@@ -704,7 +821,7 @@ class DiagnosisViewModel(
         val savedExpanded = savedStateHandle.get<ArrayList<String>>(KEY_EXPANDED_SECTIONS)
             ?.mapNotNull { runCatching { FindingCategory.valueOf(it) }.getOrNull() }
             ?.toSet()
-            ?: emptySet()
+            ?: setOf(FindingCategory.PRIORITY)
 
         _uiState.value = DiagnosisUiState.Ready(
             summary = summary,
@@ -718,6 +835,50 @@ class DiagnosisViewModel(
             hasUserPcm = hasUserPcm,
             hasSongAudio = hasSongAudio,
         )
+    }
+
+    fun runAnalysisAndRenderWaveform(
+        userFeatures: ExtractedFeaturesDto,
+        refFeatures: ExtractedFeaturesDto? = null,
+        rmsDbfs100fps: FloatArray = FloatArray(0),
+        barColorArgb: Int,
+        bgColorArgb: Int,
+        waveformWidth: Int = 1024,
+        waveformHeight: Int = 128,
+        refRmsDbfs: Float = Float.NaN,
+        userRmsDbfs: Float = Float.NaN,
+    ) {
+        this.refRmsDbfs = refRmsDbfs
+        this.userRmsDbfs = userRmsDbfs
+        analysisJob?.cancel()
+        analysisJob = viewModelScope.launch {
+            val (result, bitmap) = withContext(Dispatchers.Default) {
+                val analysis = analysisPipeline.analyze(
+                    userFeatures = userFeatures,
+                    refFeatures = refFeatures,
+                    rmsDbfs100fps = rmsDbfs100fps,
+                    waveformWidth = waveformWidth,
+                )
+                val rendered = generateWaveformImageBitmap(
+                    peaks = analysis.waveformPeaks,
+                    width = waveformWidth,
+                    height = waveformHeight,
+                    barColorArgb = barColorArgb,
+                    bgColorArgb = bgColorArgb,
+                )
+                analysis to rendered
+            }
+            val durationMs = (userFeatures.totalSamples / FRAMES_PER_MS).coerceAtLeast(1L)
+            withContext(Dispatchers.Main.immediate) {
+                waveformHolder.waveformBitmap.value = bitmap
+                setReadySummary(
+                    summary = result.summary,
+                    totalDurationMs = durationMs,
+                    hasUserPcm = true,
+                    hasSongAudio = result.summary.songId != null || refFeatures != null,
+                )
+            }
+        }
     }
 
     fun onEvent(event: DiagnosisUiEvent) {
@@ -818,12 +979,14 @@ class DiagnosisViewModel(
                             gateway.seekMediaFrame(engineHandle, startFrame)
                         }
                         isAbLoopPlaying = true
+                        waveformHolder.loopRangeMs.value = loopRange
                         if (isUiStarted) {
                             startEventPolling()
                         }
                         updateReady { it.copy(isPlaying = true) }
                     } else {
                         isAbLoopPlaying = false
+                        waveformHolder.loopRangeMs.value = null
                         updateReady { it.copy(isPlaying = false) }
                     }
                 }
@@ -831,6 +994,7 @@ class DiagnosisViewModel(
 
             is DiagnosisUiEvent.RetryWithFocus -> {
                 stopPlaybackIfActive()
+                releaseLeaseSynchronously()
                 val finding: FindingDto? = event.finding
                 val clamped = if (finding != null) {
                     AbLoopClamp.clampFindingLoop(
@@ -842,6 +1006,7 @@ class DiagnosisViewModel(
                 } else {
                     null
                 }
+                val octaveShift = (savedStateHandle.get<Int>(KEY_OCTAVE_SHIFT) ?: 0).coerceIn(-2, 2)
                 _effects.trySend(
                     UiEffect.NavigateTo(
                         SingRoute(
@@ -850,6 +1015,7 @@ class DiagnosisViewModel(
                             focusRuleId = finding?.ruleId,
                             loopStartMs = clamped?.first,
                             loopEndMs = clamped?.second,
+                            octaveShift = octaveShift,
                         ),
                     ),
                 )
@@ -857,11 +1023,14 @@ class DiagnosisViewModel(
 
             DiagnosisUiEvent.ClickRerecord -> {
                 stopPlaybackIfActive()
+                releaseLeaseSynchronously()
+                val octaveShift = (savedStateHandle.get<Int>(KEY_OCTAVE_SHIFT) ?: 0).coerceIn(-2, 2)
                 _effects.trySend(
                     UiEffect.NavigateTo(
                         SingRoute(
                             mode = mode,
                             songId = if (mode == SingMode.KARAOKE) songId else null,
+                            octaveShift = octaveShift,
                         ),
                     ),
                 )
@@ -887,6 +1056,7 @@ class DiagnosisViewModel(
     private fun stopPlaybackIfActive() {
         stopEventPolling()
         isAbLoopPlaying = false
+        waveformHolder.loopRangeMs.value = null
         if (engineHandle != 0L) {
             gateway.stopAndFinalize(engineHandle, stopCounts, stopRatios)
         }
@@ -924,7 +1094,7 @@ class DiagnosisViewModel(
             }
         }.getOrNull()
         if (resolvedPaths == null) {
-            emitError(MwStatus.ERR_BAD_ARG)
+            emitError(MwStatus.ERR_INVALID_ARG)
             return false
         }
         val status = gateway.startCompare(
@@ -938,17 +1108,27 @@ class DiagnosisViewModel(
             emitError(status)
             return false
         }
+        val ready = _uiState.value as? DiagnosisUiState.Ready
+        if (ready != null) {
+            applyCompareMix(ready.mixPreset, ready.lrSplit)
+        }
         return true
     }
 
     private fun applyCompareMix(preset: CompareMixPreset, lrSplit: Boolean) {
         if (engineHandle == 0L) return
+        val gains = CompareMixCalculator.computeMix(
+            preset = preset,
+            lrSplit = lrSplit,
+            refRmsDbfs = refRmsDbfs,
+            userRmsDbfs = userRmsDbfs,
+        )
         val status = gateway.setCompareMix(
             handle = engineHandle,
-            refWeight = preset.refWeight,
-            userWeight = preset.userWeight,
-            instWeight = preset.instWeight,
-            lrSplit = lrSplit,
+            refWeight = gains.refWeight,
+            userWeight = gains.userWeight,
+            instWeight = gains.instWeight,
+            lrSplit = gains.lrSplit,
         )
         if (status != MwStatus.OK) {
             emitError(status)
@@ -1015,7 +1195,10 @@ class DiagnosisViewModel(
     }
 
     override fun onCleared() {
+        analysisJob?.cancel()
+        analysisJob = null
         stopPlaybackIfActive()
+        waveformHolder.clear()
         releaseLeaseSynchronously()
         if (engineHandle != 0L) {
             gateway.destroy(engineHandle)
@@ -1033,6 +1216,7 @@ class DiagnosisViewModel(
         const val KEY_MIX_PRESET = "mixPreset"
         const val KEY_LR_SPLIT = "lrSplit"
         const val KEY_EXPANDED_SECTIONS = "expandedSections"
+        const val KEY_OCTAVE_SHIFT = "octaveShift"
 
         fun factory(appContext: Context): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
@@ -1255,7 +1439,7 @@ class KaraokeViewModel(
     }
 
     fun onEvent(event: KaraokeUiEvent) {
-        if (event is KaraokeUiEvent.SafAudioSelected) {
+        if (event is KaraokeUiEvent.OnSafUriSelected) {
             viewModelScope.launch(Dispatchers.IO) {
                 controller.onEvent(event)
             }

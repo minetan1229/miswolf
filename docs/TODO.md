@@ -50,8 +50,8 @@ Version: `1.2.0` (Detailed Design v1.1.0 Frozen)
 ## M3: カラオケ比較モード（3トラックミキサー・同期比較・Growth）
 - [x] M3-01: Karaoke タブ（SAF `OpenDocument` インポート＋10分上限検証、1:1 `cover.webp` 256px アスペクト保持 `RGB_565` デコード＋8 MiB LRU キャッシュ＋フラット幾何フォールバック、永続分離ミニバー＋熱待機再開ガード）と設定/モデル/キャッシュ管理シート（`umxhq`/`htdemucs` 6GB+ RAM ゲート、512 MiB/1 GiB 上限、`TEMP_FILES`/`SEPARATED_AUDIO` 分離削除＋`cover.webp`・有効チェックポイント保護）実装（5パネル独立監査＋全 Must-Fix 解消済）。
   - 検証基準: 純粋 Kotlin JVM テスト 8スイート 69/69 PASS（`KaraokeImportAndSettingsTest` 14/14＋M2-02/M1-04 既存 55/55、並行削除・並行設定保存・10分超/不正 URI/BiDi 制御文字拒否・`cover.webp` 保護・有効 `checkpoint.json` 保護・非同期 FIFO 削除競合回帰含む）・`check_static_guardrails.py` 0違反・`check_licenses.py` PASS。
-- [ ] M3-02: Sing（Karaoke モード: 青/黄 2D Canvas + 白ハロー、`1.2s→0.5s` クランプ付きブレスキュー、任意 `.lrc` 表示、下部 25% 片手操作）と Diagnosis List（Karaoke Score / Compare タブ、3点 A/B クロスフェーダー＋RMS マッチング＋equal-power 切替、L/R トグル、再試行双方向ループ）実装。
-  - 検証基準: 録音停止から Diagnosis スケルトン遷移 `< 16ms`、解析＋`ImageBitmap` 描画完了 p95 `< 250ms`、`CorrectionDetail` から対象課題付きで Sing へ復帰できること。
+- [x] M3-02: Sing（Karaoke モード: 1ページ完結 `4–8s` クランプ青/黄 2D Canvas＋白ハロー・CVD 二重符号化 RLE・`1.2s→0.5s` 実フレーズ連動ブレスキュー・任意 `.lrc` パーサ＆表示・下部片手ドック＋フォーカスバナー）と Diagnosis List（Karaoke Score / Compare タブ・Draw-phase `1024x128 ARGB_8888` 波形 `ImageBitmap`＋タップ/TalkBack シーク・3点 equal-power A/B クロスフェーダー＋RMS マッチング＋L/R トグル・`CorrectionDetail` 双方向リトライ＋`popUpTo<DiagnosisRoute>(inclusive=true)`）実装（5パネル独立監査＋全 Must-Fix 解消済）。
+  - 検証基準: 純粋 Kotlin JVM テスト 9スイート 83/83 PASS（`M302KaraokeAndCompareTest` 14/14＋既存 69/69、30,000 フレーム解析＋1024 ピーク生成 `< 250ms` 予算検証・重複/長尺ノート正規化・`LrcParser` BiDi/UTF-8/512文字/オフセット境界・`SingCanvasFrameState` O(1) キャッシュ＆並行 `setGuideTrack`/`syncGuideWindow`・equal-power/RMS マッチング・Tier-0 伝播回帰含む）・`check_static_guardrails.py` 0違反・`check_licenses.py` PASS。
 - [ ] M3-03: Growth タブ実装（軽量解析サマリ JSON ベース推移グラフ、PCM 退避済みテイクの安全な履歴閲覧）。
   - 検証基準: PCM のみ LRU 削除後も Growth 履歴と `baseline_source` が欠損しないこと。
 

@@ -1,5 +1,6 @@
 package com.miswolf.app.ui.canvas
 
+import com.miswolf.app.karaoke.KaraokeGuideTrack
 import kotlin.math.abs
 
 /**
@@ -22,6 +23,26 @@ class SingCanvasFrameState {
     // Pre-allocated RLE spans: triplets of (startMs: Int, endMs: Int, matchedFlag: Int)
     val rleSpans: IntArray = IntArray(MAX_RLE_SPANS * 3)
 
+    // Pre-allocated guide note SoA arrays for zero-allocation Draw-phase rendering
+    val guideStartMs: LongArray = LongArray(MAX_VISIBLE_GUIDE_NOTES)
+    val guideEndMs: LongArray = LongArray(MAX_VISIBLE_GUIDE_NOTES)
+    val guideMidi: FloatArray = FloatArray(MAX_VISIBLE_GUIDE_NOTES)
+    var guideNoteCount: Int = 0
+        private set
+    var currentPageStartMs: Long = 0L
+        private set
+    var currentPageEndMs: Long = 0L
+        private set
+    val breathCueScratch: LongArray = LongArray(2)
+
+    @Volatile
+    var activeGuideTrack: KaraokeGuideTrack? = null
+        private set
+
+    // UI/Draw-thread-only cache for O(1) syncGuideWindow fast path
+    private var syncedTrack: KaraokeGuideTrack? = null
+    private var syncedPageIndex: Int = -1
+
     var headIndex: Int = 0
         private set
     var frameCount: Int = 0
@@ -38,6 +59,44 @@ class SingCanvasFrameState {
     var latestMatched: Boolean = false
         private set
 
+    fun setGuideTrack(track: KaraokeGuideTrack?) {
+        activeGuideTrack = track
+    }
+
+    /**
+     * Zero-allocation sync of the active page's guide notes into [guideStartMs],
+     * [guideEndMs], and [guideMidi] for Draw-phase rendering.
+     */
+    fun syncGuideWindow(currentMs: Long) {
+        val track = activeGuideTrack
+        if (track == null || track.pages.isEmpty()) {
+            guideNoteCount = 0
+            currentPageStartMs = 0L
+            currentPageEndMs = 0L
+            syncedTrack = null
+            syncedPageIndex = -1
+            return
+        }
+        if (track === syncedTrack && guideNoteCount > 0 && currentMs >= currentPageStartMs && currentMs < currentPageEndMs) {
+            return
+        }
+        val pageIdx = track.findPageIndexAt(currentMs)
+        val page = track.pages[pageIdx]
+        val notes = page.notes
+        val copyCount = minOf(notes.size, MAX_VISIBLE_GUIDE_NOTES)
+        for (i in 0 until copyCount) {
+            val n = notes[i]
+            guideStartMs[i] = n.startMs
+            guideEndMs[i] = n.endMs
+            guideMidi[i] = n.medianMidi
+        }
+        guideNoteCount = copyCount
+        currentPageStartMs = page.startMs
+        currentPageEndMs = page.endMs
+        syncedTrack = track
+        syncedPageIndex = pageIdx
+    }
+
     fun reset() {
         headIndex = 0
         frameCount = 0
@@ -47,6 +106,13 @@ class SingCanvasFrameState {
         latestDisplayFrame = 0L
         latestMedianMidi = Float.NaN
         latestMatched = false
+        guideNoteCount = 0
+        currentPageStartMs = 0L
+        currentPageEndMs = 0L
+        syncedTrack = null
+        syncedPageIndex = -1
+        breathCueScratch[0] = 0L
+        breathCueScratch[1] = 0L
     }
 
     /**
@@ -215,6 +281,7 @@ class SingCanvasFrameState {
         const val MEDIAN_WINDOW_MS: Long = 250L
         const val MIN_VOICED_FOR_MEDIAN: Int = 3
         const val MAX_RLE_SPANS: Int = 400
+        const val MAX_VISIBLE_GUIDE_NOTES: Int = 128
         const val DSP_DELAY_COMPENSATION_SAMPLES: Long = 1504L
         const val MATCH_THRESHOLD_CENT: Float = 35.0f
         const val FRAMES_PER_MS: Long = 48L
