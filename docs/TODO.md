@@ -34,7 +34,7 @@ Version: `1.2.0` (Detailed Design v1.1.0 Frozen)
 ## M1: C++17 `dsp_core` + Oboe `audio_engine` + 0秒ソロ録音・診断 MVP
 - [x] M1-01: `cpp/dsp_core` 実装（48kHz / frame=2048 / hop=480 共有 4096 FFT、YIN + 因果平滑化、Banded Viterbi、適応有声マスク、H1-H2/core/jitter/shimmer、`octave_shift`、rhythm cross-corr、ポリフェーズ FIR リサンプラ、ロックフリーリングバッファ）。
   - 検証基準: 合成波形 `ctest` 全項目が `ASan+UBSan` / `TSan` 両方でパス。
-- [ ] M1-02: `cpp/audio_engine` 実装（2層状態機械、単一非 RT 制御スレッド、48kHz 正規化、`raw_clip_ratio` / `discontinuity_samples` / `non_finite_count`、先読みダブルバッファ再生、4フェーズキャリブレーション）。
+- [x] M1-02: `cpp/audio_engine` 実装（2層状態機械、単一非 RT 制御スレッド、48kHz 正規化、`raw_clip_ratio` / `discontinuity_samples` / `non_finite_count`、先読みダブルバッファ再生、4フェーズキャリブレーション）。
   - 検証基準: 実機/エミュレータで 5 分連続録音時に xrun 0・RT 内 malloc 0、`ErrorDisconnected` / フォーカス喪失時に安全停止すること。
 - [ ] M1-03: `core-domain` 2層診断ルールエンジン実装（Tier-0 厳格評価順、Solo/Karaoke 境界、ファルセット/力み交差抑止、2セクション振分、1パス `O(N)` `PhraseStats`）。
   - 検証基準: 30,000 フレーム解析が JVM `< 50ms`、ルール順シャッフルテスト 100% 決定性一致。

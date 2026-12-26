@@ -47,7 +47,7 @@ class IncrementalTakeAccumulator {
 public:
     IncrementalTakeAccumulator() = default;
 
-    void init(uint32_t expected_frames_hint = 0);
+    void init(uint32_t expected_frames_hint = 0, bool allocate_frontend = true);
     void reset() noexcept;
 
     // Standalone convenience entry point (runs internal FrameFrontend).

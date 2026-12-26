@@ -1261,8 +1261,10 @@ size_t MemoryPcmReader::read(float* dst, size_t max_samples) {
     return to_copy;
 }
 
-void IncrementalTakeAccumulator::init(uint32_t expected_frames_hint) {
-    frontend_.init();
+void IncrementalTakeAccumulator::init(uint32_t expected_frames_hint, bool allocate_frontend) {
+    if (allocate_frontend) {
+        frontend_.init();
+    }
     initialized_ = true;
     reset();
     if (expected_frames_hint > 0u) {

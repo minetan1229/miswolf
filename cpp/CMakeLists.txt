@@ -30,10 +30,12 @@ add_subdirectory(dsp_core)
 if(ANDROID)
     # 16KB ELF page-size alignment for Android 15+ devices.
     add_link_options(-Wl,-z,max-page-size=16384)
-    add_subdirectory(audio_engine)
 endif()
+
+add_subdirectory(audio_engine)
 
 if(MISWOLF_BUILD_TESTS AND NOT ANDROID)
     enable_testing()
     add_subdirectory(dsp_core/tests)
+    add_subdirectory(audio_engine/tests)
 endif()

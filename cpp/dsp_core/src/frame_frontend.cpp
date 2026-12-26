@@ -577,8 +577,10 @@ void FrameFrontend::process_frame(const float* samples_2048,
     }
 }
 
-void RealtimePitchTracker::init() {
-    frontend_.init();
+void RealtimePitchTracker::init(bool allocate_frontend) {
+    if (allocate_frontend) {
+        frontend_.init();
+    }
     initialized_ = true;
     reset();
 }

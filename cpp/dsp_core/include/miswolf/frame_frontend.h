@@ -114,7 +114,7 @@ class RealtimePitchTracker {
 public:
     RealtimePitchTracker() = default;
 
-    void init();
+    void init(bool allocate_frontend = true);
     void reset() noexcept;
 
     // Standalone convenience entry point (runs internal FrameFrontend).
