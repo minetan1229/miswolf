@@ -1,14 +1,29 @@
 package com.miswolf.app.ui.viewmodel
 
+import android.app.ActivityManager
+import android.content.Context
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.CreationExtras
 import androidx.navigation.toRoute
 import com.miswolf.app.diagnostics.DiagnosticRingLogger
 import com.miswolf.app.diagnostics.MessageKeyResolver
+import com.miswolf.app.karaoke.SafAudioMetadata
 import com.miswolf.app.nativebridge.AudioEngineGateway
 import com.miswolf.app.nativebridge.MwStatus
 import com.miswolf.app.nativebridge.NativeAudioEngineGateway
+import com.miswolf.app.storage.ActiveTakeLeaseManager
+import com.miswolf.app.storage.CacheMaintenanceController
+import com.miswolf.app.storage.JsonFileAppPreferencesStore
+import com.miswolf.app.storage.JsonFileLruIndexStore
+import com.miswolf.app.storage.MiswolfStorageLayout
+import com.miswolf.app.storage.StorageLruManager
 import com.miswolf.app.ui.canvas.SingCanvasFrameState
 import com.miswolf.app.ui.navigation.AbLoopClamp
 import com.miswolf.app.ui.navigation.DiagnosisRoute
@@ -25,7 +40,15 @@ import com.miswolf.app.ui.state.DiagnosisUiEvent
 import com.miswolf.app.ui.state.DiagnosisUiState
 import com.miswolf.app.ui.state.HomeUiEvent
 import com.miswolf.app.ui.state.HomeUiState
+import com.miswolf.app.ui.state.KaraokeStateController
+import com.miswolf.app.ui.state.KaraokeUiEvent
+import com.miswolf.app.ui.state.KaraokeUiState
 import com.miswolf.app.ui.state.LeaseToken
+import com.miswolf.app.ui.state.SeparationBannerState
+import com.miswolf.app.ui.state.SeparationMiniBarAction
+import com.miswolf.app.ui.state.SettingsStateController
+import com.miswolf.app.ui.state.SettingsUiEvent
+import com.miswolf.app.ui.state.SettingsUiState
 import com.miswolf.app.ui.state.SingUiEvent
 import com.miswolf.app.ui.state.SingUiState
 import com.miswolf.app.ui.state.SongListItem
@@ -34,8 +57,10 @@ import com.miswolf.app.ui.state.UiEffect
 import com.miswolf.domain.contracts.DiagnosisSummaryDto
 import com.miswolf.domain.contracts.FindingCategory
 import com.miswolf.domain.contracts.FindingDto
+import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -47,6 +72,8 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 
 /**
  * Shared process-local [ActiveTakeLeaseRegistry] used as the default ViewModel dependency.
@@ -62,10 +89,55 @@ private const val STEP_BACK_MS: Long = 5_000L
 private const val MIN_LATENCY_OFFSET_SAMPLES: Long = -48_000L
 private const val MAX_LATENCY_OFFSET_SAMPLES: Long = 48_000L
 private const val DEFAULT_TOTAL_DURATION_MS: Long = 60_000L
+private const val HTDEMUCS_MIN_TOTAL_RAM_BYTES: Long = 5_500_000_000L
+private const val HTDEMUCS_MIN_AVAIL_RAM_BYTES: Long = 1_400L * 1024L * 1024L
 
 private fun formatOctaveShift(shift: Int): String = when {
     shift > 0 -> "+$shift"
     else -> shift.toString()
+}
+
+/**
+ * Resolves display name, MIME type, and duration for an Android SAF audio [uri] on [Dispatchers.IO].
+ */
+suspend fun resolveSafAudioMetadata(context: Context, uri: Uri): SafAudioMetadata? = withContext(Dispatchers.IO) {
+    runCatching {
+        val resolver = context.contentResolver
+        val displayName = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { cursor ->
+                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (nameIndex >= 0 && cursor.moveToFirst()) cursor.getString(nameIndex) else null
+            }
+            ?.takeIf { it.isNotBlank() }
+            ?: uri.lastPathSegment
+            ?: "audio"
+        val mimeType = resolver.getType(uri)
+        val retriever = MediaMetadataRetriever()
+        val durationMs = try {
+            retriever.setDataSource(context, uri)
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+        } finally {
+            runCatching { retriever.release() }
+        }
+        SafAudioMetadata(
+            uri = uri.toString(),
+            displayName = displayName,
+            mimeType = mimeType,
+            durationMs = durationMs,
+        )
+    }.getOrNull()
+}
+
+/**
+ * Checks whether the current device meets the RAM requirements for the `htdemucs` model.
+ */
+fun isHtDemucsSupported(context: Context): Boolean {
+    val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        ?: return false
+    val memInfo = ActivityManager.MemoryInfo()
+    activityManager.getMemoryInfo(memInfo)
+    return memInfo.totalMem >= HTDEMUCS_MIN_TOTAL_RAM_BYTES &&
+        memInfo.availMem >= HTDEMUCS_MIN_AVAIL_RAM_BYTES
 }
 
 // -----------------------------------------------------------------------------
@@ -151,12 +223,14 @@ class SingViewModel(
     private val gateway: AudioEngineGateway = NativeAudioEngineGateway(),
     private val leaseRegistry: ActiveTakeLeaseRegistry = MiswolfLeaseRegistryHolder.shared,
     private val logger: DiagnosticRingLogger = DiagnosticRingLogger.shared,
+    private val storageLayout: MiswolfStorageLayout? = null,
 ) : ViewModel() {
     constructor(savedStateHandle: SavedStateHandle) : this(
         savedStateHandle = savedStateHandle,
         gateway = NativeAudioEngineGateway(),
         leaseRegistry = MiswolfLeaseRegistryHolder.shared,
         logger = DiagnosticRingLogger.shared,
+        storageLayout = null,
     )
 
     /**
@@ -364,14 +438,51 @@ class SingViewModel(
         val startFrame = (_uiState.value.abLoopRangeMs?.first ?: 0L) * FRAMES_PER_MS
         val status = if (engineHandle != 0L) {
             when (_uiState.value.mode) {
-                SingMode.SOLO -> gateway.startSolo(engineHandle, "take_$activeTakeId.pcm")
-                SingMode.KARAOKE -> gateway.startKaraoke(
-                    handle = engineHandle,
-                    instPcmPath = "song_${initialSongId.orEmpty()}_inst.pcm",
-                    refVocalPcmPath = "song_${initialSongId.orEmpty()}_vocal.pcm",
-                    outUserPcmPath = "take_$activeTakeId.pcm",
-                    startMediaFrame = startFrame,
-                )
+                SingMode.SOLO -> {
+                    val userPcmPath = runCatching {
+                        val safeTakeId = MiswolfStorageLayout.requireSafeSegment(activeTakeId, "takeId")
+                        storageLayout?.soloTakeUserPcmFile(safeTakeId)?.path ?: "take_$safeTakeId.pcm"
+                    }.getOrNull()
+                    if (userPcmPath != null) {
+                        gateway.startSolo(engineHandle, userPcmPath)
+                    } else {
+                        MwStatus.ERR_BAD_ARG
+                    }
+                }
+                SingMode.KARAOKE -> {
+                    val resolvedPaths = runCatching {
+                        val safeSongId = MiswolfStorageLayout.requireSafeSegment(
+                            initialSongId.orEmpty(),
+                            "songId",
+                        )
+                        val safeTakeId = MiswolfStorageLayout.requireSafeSegment(activeTakeId, "takeId")
+                        val layout = storageLayout
+                        if (layout != null) {
+                            Triple(
+                                layout.songInstFile(safeSongId).path,
+                                layout.songRefVocalFile(safeSongId).path,
+                                layout.takeUserPcmFile(safeSongId, safeTakeId).path,
+                            )
+                        } else {
+                            Triple(
+                                "song_${safeSongId}_inst.pcm",
+                                "song_${safeSongId}_vocal.pcm",
+                                "take_$safeTakeId.pcm",
+                            )
+                        }
+                    }.getOrNull()
+                    if (resolvedPaths != null) {
+                        gateway.startKaraoke(
+                            handle = engineHandle,
+                            instPcmPath = resolvedPaths.first,
+                            refVocalPcmPath = resolvedPaths.second,
+                            outUserPcmPath = resolvedPaths.third,
+                            startMediaFrame = startFrame,
+                        )
+                    } else {
+                        MwStatus.ERR_BAD_ARG
+                    }
+                }
             }
         } else {
             MwStatus.ERR_AUDIO_OPEN
@@ -500,6 +611,18 @@ class SingViewModel(
         const val KEY_SHOW_NUANCE = "showNuanceMarkers"
         const val KEY_CURRENT_PAGE_INDEX = "currentPageIndex"
         const val KEY_ACTIVE_TAKE_ID = "activeTakeId"
+
+        fun factory(appContext: Context): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T {
+                val savedStateHandle = extras.createSavedStateHandle()
+                val layout = MiswolfStorageLayout(appContext.applicationContext.filesDir)
+                return SingViewModel(
+                    savedStateHandle = savedStateHandle,
+                    storageLayout = layout,
+                ) as T
+            }
+        }
     }
 }
 
@@ -512,12 +635,14 @@ class DiagnosisViewModel(
     private val gateway: AudioEngineGateway = NativeAudioEngineGateway(),
     private val leaseRegistry: ActiveTakeLeaseRegistry = MiswolfLeaseRegistryHolder.shared,
     private val logger: DiagnosticRingLogger = DiagnosticRingLogger.shared,
+    private val storageLayout: MiswolfStorageLayout? = null,
 ) : ViewModel() {
     constructor(savedStateHandle: SavedStateHandle) : this(
         savedStateHandle = savedStateHandle,
         gateway = NativeAudioEngineGateway(),
         leaseRegistry = MiswolfLeaseRegistryHolder.shared,
         logger = DiagnosticRingLogger.shared,
+        storageLayout = null,
     )
 
     private val resolver = MessageKeyResolver(logger)
@@ -775,11 +900,38 @@ class DiagnosisViewModel(
             emitError(MwStatus.ERR_AUDIO_OPEN)
             return false
         }
+        val resolvedPaths = runCatching {
+            val safeTakeId = MiswolfStorageLayout.requireSafeSegment(takeId, "takeId")
+            val layout = storageLayout
+            if (mode == SingMode.KARAOKE) {
+                val safeSongId = MiswolfStorageLayout.requireSafeSegment(songId.orEmpty(), "songId")
+                if (layout != null) {
+                    Triple(
+                        layout.songInstFile(safeSongId).path,
+                        layout.songRefVocalFile(safeSongId).path,
+                        layout.takeUserPcmFile(safeSongId, safeTakeId).path,
+                    )
+                } else {
+                    Triple(
+                        "song_${safeSongId}_inst.pcm",
+                        "song_${safeSongId}_vocal.pcm",
+                        "take_$safeTakeId.pcm",
+                    )
+                }
+            } else {
+                val userPath = layout?.soloTakeUserPcmFile(safeTakeId)?.path ?: "take_$safeTakeId.pcm"
+                Triple("", "", userPath)
+            }
+        }.getOrNull()
+        if (resolvedPaths == null) {
+            emitError(MwStatus.ERR_BAD_ARG)
+            return false
+        }
         val status = gateway.startCompare(
             handle = engineHandle,
-            instPcmPath = "song_${songId.orEmpty()}_inst.pcm",
-            refVocalPcmPath = "song_${songId.orEmpty()}_vocal.pcm",
-            userPcmPath = "take_$takeId.pcm",
+            instPcmPath = resolvedPaths.first,
+            refVocalPcmPath = resolvedPaths.second,
+            userPcmPath = resolvedPaths.third,
             startMediaFrame = startFrame,
         )
         if (status != MwStatus.OK) {
@@ -881,6 +1033,18 @@ class DiagnosisViewModel(
         const val KEY_MIX_PRESET = "mixPreset"
         const val KEY_LR_SPLIT = "lrSplit"
         const val KEY_EXPANDED_SECTIONS = "expandedSections"
+
+        fun factory(appContext: Context): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T {
+                val savedStateHandle = extras.createSavedStateHandle()
+                val layout = MiswolfStorageLayout(appContext.applicationContext.filesDir)
+                return DiagnosisViewModel(
+                    savedStateHandle = savedStateHandle,
+                    storageLayout = layout,
+                ) as T
+            }
+        }
     }
 }
 
@@ -1049,5 +1213,153 @@ class CalibrationViewModel(
 
     companion object {
         private const val TAG = "CalibrationViewModel"
+    }
+}
+
+// -----------------------------------------------------------------------------
+// KaraokeViewModel
+// -----------------------------------------------------------------------------
+
+class KaraokeViewModel(
+    private val controller: KaraokeStateController,
+) : ViewModel() {
+    val uiState: StateFlow<KaraokeUiState> = controller.uiState
+    val effects: Flow<UiEffect> = controller.effects
+
+    fun updateSongs(songs: List<SongListItem>) {
+        controller.updateSongs(songs)
+    }
+
+    fun updateSeparationBanner(banner: SeparationBannerState?) {
+        controller.updateSeparationBanner(banner)
+    }
+
+    fun handleMiniBarAction(action: SeparationMiniBarAction): SeparationBannerState? {
+        val current = controller.uiState.value.separationBanner
+        if (
+            action == SeparationMiniBarAction.RESUME &&
+            current != null &&
+            (current.isThermalWaiting || current.thermalLevel == ThermalLevel.SEVERE)
+        ) {
+            controller.onEvent(KaraokeUiEvent.MiniBarAction(action))
+            return current
+        }
+        val next = when (action) {
+            SeparationMiniBarAction.PAUSE -> current?.copy(isPaused = true)
+            SeparationMiniBarAction.RESUME -> current?.copy(isPaused = false)
+            SeparationMiniBarAction.CANCEL -> null
+        }
+        controller.onEvent(KaraokeUiEvent.MiniBarAction(action))
+        controller.updateSeparationBanner(next)
+        return next
+    }
+
+    fun onEvent(event: KaraokeUiEvent) {
+        if (event is KaraokeUiEvent.SafAudioSelected) {
+            viewModelScope.launch(Dispatchers.IO) {
+                controller.onEvent(event)
+            }
+        } else {
+            controller.onEvent(event)
+        }
+    }
+
+    companion object {
+        private const val TAG = "KaraokeViewModel"
+
+        fun factory(appContext: Context): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                val safeAppContext = appContext.applicationContext
+                val layout = MiswolfStorageLayout(safeAppContext.filesDir)
+                val controller = KaraokeStateController(
+                    metadataResolver = { uriString ->
+                        runBlocking(Dispatchers.IO) {
+                            resolveSafAudioMetadata(safeAppContext, Uri.parse(uriString))
+                        }
+                    },
+                    onStartSeparation = { metadata, title ->
+                        DiagnosticRingLogger.shared.info(
+                            TAG,
+                            "Separation requested for $title (${metadata.durationMs} ms, root=${layout.rootDir.path})",
+                        )
+                    },
+                    onMiniBarAction = { action ->
+                        DiagnosticRingLogger.shared.info(TAG, "MiniBar action: $action")
+                    },
+                )
+                return KaraokeViewModel(controller = controller) as T
+            }
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// SettingsViewModel
+// -----------------------------------------------------------------------------
+
+class SettingsViewModel(
+    controllerFactory: (kotlinx.coroutines.CoroutineScope) -> SettingsStateController,
+) : ViewModel() {
+    constructor(controller: SettingsStateController) : this({ controller })
+
+    private val controller: SettingsStateController = controllerFactory(viewModelScope)
+    val uiState: StateFlow<SettingsUiState> = controller.uiState
+    val effects: Flow<UiEffect> = controller.effects
+
+    fun refreshUsage() {
+        controller.refreshUsage()
+    }
+
+    fun onEvent(event: SettingsUiEvent) {
+        controller.onEvent(event)
+    }
+
+    companion object {
+        private const val PREFS_FILE_NAME = "app_preferences.json"
+        private const val LRU_INDEX_FILE_NAME = "lru_index.json"
+
+        fun factory(appContext: Context): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                val safeAppContext = appContext.applicationContext
+                return SettingsViewModel(
+                    controllerFactory = { scope ->
+                        createDefaultSettingsController(
+                            filesDir = safeAppContext.filesDir,
+                            isHtDemucsAvailable = isHtDemucsSupported(safeAppContext),
+                            scope = scope,
+                        )
+                    },
+                ) as T
+            }
+        }
+
+        fun createDefaultSettingsController(
+            filesDir: File,
+            isHtDemucsAvailable: Boolean = false,
+            scope: kotlinx.coroutines.CoroutineScope? = null,
+        ): SettingsStateController {
+            val layout = MiswolfStorageLayout(filesDir)
+            val leaseManager = ActiveTakeLeaseManager(layout)
+            val lruStore = JsonFileLruIndexStore(File(layout.rootDir, LRU_INDEX_FILE_NAME))
+            val lruManager = StorageLruManager(
+                leaseManager = leaseManager,
+                indexStore = lruStore,
+            )
+            val prefsStore = JsonFileAppPreferencesStore(File(layout.rootDir, PREFS_FILE_NAME))
+            val maintenance = CacheMaintenanceController(
+                layout = layout,
+                leaseManager = leaseManager,
+                lruManager = lruManager,
+                prefsStore = prefsStore,
+            )
+            return SettingsStateController(
+                maintenance = maintenance,
+                isHtDemucsAvailable = isHtDemucsAvailable,
+                scope = scope,
+                ioDispatcher = Dispatchers.IO,
+            )
+        }
     }
 }

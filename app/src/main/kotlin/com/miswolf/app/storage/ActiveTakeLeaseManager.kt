@@ -3,6 +3,8 @@ package com.miswolf.app.storage
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -69,6 +71,7 @@ class ActiveTakeLeaseManager(
     private val lock = Any()
     private val refCounts = HashMap<String, Int>()
     private val deletingKeys = HashSet<String>()
+    private val activeDeletingSlots = LinkedHashSet<String>()
 
     /**
      * Acquires a lease for [key]. Returns `null` immediately if [key] is currently being deleted.
@@ -107,6 +110,10 @@ class ActiveTakeLeaseManager(
         key in deletingKeys
     }
 
+    internal fun isDeletingSlotActive(slotName: String): Boolean = synchronized(lock) {
+        slotName in activeDeletingSlots
+    }
+
     /**
      * Performs two-phase deletion for a single target by delegating to [twoPhaseDeleteAll].
      */
@@ -116,7 +123,7 @@ class ActiveTakeLeaseManager(
     /**
      * Performs atomic batch two-phase deletion for [targets]:
      * 1. Under the single lock, verifies `refCount == 0`, marks [key] as deleting, and
-     *    atomically renames all existing targets into a single `deleting/<uuid>/` slot.
+     *    atomically renames all existing non-symlink targets into a single `deleting/<uuid>/` slot.
      * 2. Outside the lock, fsyncs affected parent directories and recursively removes
      *    the staged deletion slot directory.
      */
@@ -130,6 +137,7 @@ class ActiveTakeLeaseManager(
         }
 
         var slotDir: File? = null
+        var slotName: String? = null
         val movedPairs = mutableListOf<Pair<File, File>>()
         val parentsToFsync = LinkedHashSet<File>()
         var markedDeleting = false
@@ -144,7 +152,10 @@ class ActiveTakeLeaseManager(
                 if ((refCounts[key] ?: 0) > 0) {
                     return TwoPhaseDeleteResult.InUse
                 }
-                val existingTargets = validatedTargets.filter { (target, _) -> target.exists() }
+                val existingTargets = validatedTargets.filter { (target, _) ->
+                    val path = target.toPath()
+                    Files.exists(path, LinkOption.NOFOLLOW_LINKS) && !Files.isSymbolicLink(path)
+                }
                 if (existingTargets.isEmpty()) {
                     return TwoPhaseDeleteResult.NotFound
                 }
@@ -155,6 +166,8 @@ class ActiveTakeLeaseManager(
                 val uuid = UUID.randomUUID().toString()
                 val createdSlot = layout.deletingSlotDir(uuid)
                 slotDir = createdSlot
+                slotName = createdSlot.name
+                activeDeletingSlots.add(createdSlot.name)
                 if (!createdSlot.exists() && !createdSlot.mkdirs()) {
                     return TwoPhaseDeleteResult.Failed("Failed to create deleting slot: ${createdSlot.absolutePath}")
                 }
@@ -213,9 +226,12 @@ class ActiveTakeLeaseManager(
                 t,
             )
         } finally {
-            if (markedDeleting) {
+            if (markedDeleting || slotName != null) {
                 synchronized(lock) {
-                    deletingKeys.remove(key)
+                    slotName?.let { activeDeletingSlots.remove(it) }
+                    if (markedDeleting) {
+                        deletingKeys.remove(key)
+                    }
                 }
             }
         }
@@ -223,7 +239,7 @@ class ActiveTakeLeaseManager(
 
     /**
      * Recovers orphan artifacts on startup per DD-5 §7.2:
-     * - Leftover entries under `deleting/`
+     * - Leftover entries under `deleting/` (skipping slots currently in-flight)
      * - Orphan `staging/<job_id>/` directories not in [activeJobIds] that either lack
      *   `checkpoint.json` or are older than 7 days
      * - Leftover `staging/<job_id>/out/ .tmp` files for inactive jobs
@@ -237,7 +253,9 @@ class ActiveTakeLeaseManager(
         val tmpFilesToRemove = mutableListOf<File>()
 
         synchronized(lock) {
-            deletingTargets = layout.deletingDir.listFiles().orEmpty().toList()
+            deletingTargets = layout.deletingDir.listFiles().orEmpty()
+                .filter { it.name !in activeDeletingSlots }
+                .toList()
 
             val stagingChildren = layout.stagingDir.listFiles().orEmpty()
             for (jobDir in stagingChildren) {

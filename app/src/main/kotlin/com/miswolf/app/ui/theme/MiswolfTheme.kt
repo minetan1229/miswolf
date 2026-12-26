@@ -129,6 +129,7 @@ data class MiswolfHeights(
     val waveformHeight: Dp = 96.dp,
     val bottomBarHeight: Dp = 64.dp,
     val canvasMinHeight: Dp = 240.dp,
+    val coverThumb: Dp = 56.dp,
 )
 
 @Immutable

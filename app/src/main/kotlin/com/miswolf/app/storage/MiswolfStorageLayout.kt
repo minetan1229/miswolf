@@ -8,6 +8,7 @@ import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
+import java.util.UUID
 import kotlin.math.ceil
 
 /**
@@ -96,6 +97,7 @@ class MiswolfStorageLayout(filesDir: File) {
         private const val UMXHQ_SPACE_MULTIPLIER: Double = 2.6
         private const val HTDEMUCS_SPACE_MULTIPLIER: Double = 3.6
         const val SPACE_SAFETY_MARGIN_BYTES: Long = 128L * 1024L * 1024L
+        const val ORPHAN_TTL_MS: Long = 7L * 24L * 60L * 60L * 1000L
 
         private val LOWER_HEX_SHA256_REGEX = Regex("^[0-9a-f]{64}$")
 
@@ -183,7 +185,7 @@ class MiswolfStorageLayout(filesDir: File) {
                 throw IOException("Failed to create parent directory: ${parent.absolutePath}")
             }
 
-            val tmpFile = File(parent, "${target.name}.tmp")
+            val tmpFile = File(parent, "${target.name}.${UUID.randomUUID()}.tmp")
             var moved = false
             try {
                 FileOutputStream(tmpFile, false).use { out ->
