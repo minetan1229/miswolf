@@ -1,0 +1,355 @@
+package com.miswolf.app.storage
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+import kotlinx.serialization.json.put
+import java.io.File
+
+/**
+ * Storage eviction classification per DD-5 §7.3.
+ * Note: `meta.json` and `take_summary.json` are permanently protected and never indexed here.
+ */
+enum class LruItemKind {
+    USER_PCM,
+    SONG_LARGE_SET,
+}
+
+/**
+ * Metadata index entry for global lifecycle-separated LRU eviction.
+ */
+data class LruEntry(
+    val key: String,
+    val kind: LruItemKind,
+    val songId: String?,
+    val takeId: String?,
+    val sizeBytes: Long,
+    val lastAccessedUtcMs: Long,
+    val isPinned: Boolean,
+    val targetFiles: List<File>,
+) {
+    init {
+        require(sizeBytes >= 0L) { "sizeBytes must be non-negative, got $sizeBytes" }
+    }
+}
+
+/**
+ * Persistence interface for lightweight LRU metadata index (DD-5 §7.3).
+ */
+interface LruIndexStore {
+    fun load(): List<LruEntry>
+    fun save(entries: List<LruEntry>)
+}
+
+/**
+ * JSON file-backed [LruIndexStore] using [MiswolfStorageLayout.atomicWriteBytes]
+ * for durable atomic persistence.
+ */
+class JsonFileLruIndexStore(
+    private val indexFile: File,
+) : LruIndexStore {
+    override fun load(): List<LruEntry> {
+        if (!indexFile.exists() || !indexFile.isFile) {
+            return emptyList()
+        }
+        return try {
+            val content = indexFile.readText(Charsets.UTF_8)
+            val root = json.parseToJsonElement(content).jsonArray
+            root.map { element ->
+                val obj = element.jsonObject
+                LruEntry(
+                    key = obj.getValue("key").jsonPrimitive.content,
+                    kind = LruItemKind.valueOf(obj.getValue("kind").jsonPrimitive.content),
+                    songId = obj["song_id"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.content,
+                    takeId = obj["take_id"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.content,
+                    sizeBytes = obj.getValue("size_bytes").jsonPrimitive.long,
+                    lastAccessedUtcMs = obj.getValue("last_accessed_utc_ms").jsonPrimitive.long,
+                    isPinned = obj.getValue("is_pinned").jsonPrimitive.boolean,
+                    targetFiles = obj.getValue("target_file_paths").jsonArray.map { File(it.jsonPrimitive.content) },
+                )
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    override fun save(entries: List<LruEntry>) {
+        val payload = buildJsonArray {
+            for (entry in entries) {
+                add(
+                    buildJsonObject {
+                        put("key", entry.key)
+                        put("kind", entry.kind.name)
+                        if (entry.songId != null) put("song_id", entry.songId)
+                        if (entry.takeId != null) put("take_id", entry.takeId)
+                        put("size_bytes", entry.sizeBytes)
+                        put("last_accessed_utc_ms", entry.lastAccessedUtcMs)
+                        put("is_pinned", entry.isPinned)
+                        put(
+                            "target_file_paths",
+                            buildJsonArray {
+                                for (file in entry.targetFiles) {
+                                    add(JsonPrimitive(file.path))
+                                }
+                            },
+                        )
+                    },
+                )
+            }
+        }
+        val encoded = json.encodeToString(JsonArray.serializer(), payload).toByteArray(Charsets.UTF_8)
+        MiswolfStorageLayout.atomicWriteBytes(indexFile, encoded)
+    }
+
+    companion object {
+        private val json = Json {
+            ignoreUnknownKeys = true
+        }
+    }
+}
+
+data class LruEvictionReport(
+    val evictedKeys: List<String>,
+    val skippedLeasedKeys: List<String>,
+    val bytesFreed: Long,
+    val remainingBytes: Long,
+)
+
+/**
+ * Global LRU storage manager enforcing DD-5 §7.3 eviction priority:
+ * 1. Per karaoke song (excluding `_solo`): if unpinned `user.pcm` count exceeds 10,
+ *    evict oldest unleased `user.pcm` entries until count <= 10.
+ * 2. While total bytes exceed [maxBytes]: evict oldest unleased, unpinned `user.pcm`
+ *    (including `_solo`).
+ * 3. If still over [maxBytes]: evict oldest unleased, unpinned song large file sets
+ *    (`inst.pcm`, `ref_vocal.pcm`, `ref_features.bin`), permanently preserving
+ *    `meta.json` and `take_summary.json`.
+ */
+class StorageLruManager(
+    private val leaseManager: ActiveTakeLeaseManager,
+    maxBytes: Long = DEFAULT_MAX_BYTES,
+    private val indexStore: LruIndexStore? = null,
+) {
+    private val lock = Any()
+    private val entries = LinkedHashMap<String, LruEntry>()
+
+    @Volatile
+    var maxBytes: Long = maxBytes
+        private set
+
+    init {
+        require(maxBytes in 1L..HARD_MAX_BYTES) {
+            "maxBytes must be in 1..$HARD_MAX_BYTES, got $maxBytes"
+        }
+        if (indexStore != null) {
+            val restored = indexStore.load()
+            synchronized(lock) {
+                for (entry in restored) {
+                    validateProtectedFiles(entry)
+                    entries[entry.key] = entry
+                }
+            }
+        }
+    }
+
+    fun updateMaxBytes(newMaxBytes: Long) {
+        require(newMaxBytes in 1L..HARD_MAX_BYTES) {
+            "maxBytes must be in 1..$HARD_MAX_BYTES, got $newMaxBytes"
+        }
+        synchronized(lock) {
+            maxBytes = newMaxBytes
+        }
+    }
+
+    fun upsert(entry: LruEntry) {
+        validateProtectedFiles(entry)
+        synchronized(lock) {
+            entries[entry.key] = entry
+            persistLocked()
+        }
+    }
+
+    fun touch(key: String, accessedUtcMs: Long) {
+        synchronized(lock) {
+            val existing = entries[key] ?: return
+            entries[key] = existing.copy(lastAccessedUtcMs = accessedUtcMs)
+            persistLocked()
+        }
+    }
+
+    fun setPinned(key: String, pinned: Boolean) {
+        synchronized(lock) {
+            val existing = entries[key] ?: return
+            entries[key] = existing.copy(isPinned = pinned)
+            persistLocked()
+        }
+    }
+
+    fun remove(key: String): LruEntry? = synchronized(lock) {
+        val removed = entries.remove(key)
+        if (removed != null) {
+            persistLocked()
+        }
+        removed
+    }
+
+    fun totalBytes(): Long = synchronized(lock) {
+        entries.values.sumOf { it.sizeBytes }
+    }
+
+    fun snapshot(): List<LruEntry> = synchronized(lock) {
+        entries.values.toList()
+    }
+
+    fun enforceBudget(): LruEvictionReport {
+        val evictedKeys = mutableListOf<String>()
+        val skippedLeasedKeys = mutableListOf<String>()
+        var bytesFreed = 0L
+        val limit = maxBytes
+
+        // Step 1: Per karaoke song cap (max 10 unpinned user.pcm, excluding _solo).
+        val karaokeSongs: Map<String, List<LruEntry>> = synchronized(lock) {
+            entries.values
+                .filter {
+                    it.kind == LruItemKind.USER_PCM &&
+                        !it.isPinned &&
+                        it.songId != null &&
+                        it.songId != MiswolfStorageLayout.SOLO_DIR_NAME
+                }
+                .groupBy { it.songId!! }
+        }
+
+        for ((_, songTakes) in karaokeSongs) {
+            if (songTakes.size <= MAX_UNPINNED_KARAOKE_TAKES_PER_SONG) continue
+            val excessCount = songTakes.size - MAX_UNPINNED_KARAOKE_TAKES_PER_SONG
+            val candidates = songTakes.sortedWith(
+                compareBy<LruEntry> { it.lastAccessedUtcMs }.thenBy { it.key },
+            )
+            var removedForSong = 0
+            for (candidate in candidates) {
+                if (removedForSong >= excessCount) break
+                if (tryEvictEntry(candidate)) {
+                    evictedKeys.add(candidate.key)
+                    bytesFreed += candidate.sizeBytes
+                    removedForSong += 1
+                } else {
+                    skippedLeasedKeys.add(candidate.key)
+                }
+            }
+        }
+
+        // Step 2: Global cap — evict oldest unleased, unpinned user.pcm first (including _solo).
+        if (totalBytes() > limit) {
+            val userPcmCandidates = synchronized(lock) {
+                entries.values
+                    .filter { it.kind == LruItemKind.USER_PCM && !it.isPinned }
+                    .sortedWith(compareBy<LruEntry> { it.lastAccessedUtcMs }.thenBy { it.key })
+            }
+            for (candidate in userPcmCandidates) {
+                if (totalBytes() <= limit) break
+                if (tryEvictEntry(candidate)) {
+                    evictedKeys.add(candidate.key)
+                    bytesFreed += candidate.sizeBytes
+                } else if (candidate.key !in skippedLeasedKeys) {
+                    skippedLeasedKeys.add(candidate.key)
+                }
+            }
+        }
+
+        // Step 3: Global cap — evict oldest unleased, unpinned song large file sets.
+        if (totalBytes() > limit) {
+            val songCandidates = synchronized(lock) {
+                entries.values
+                    .filter { it.kind == LruItemKind.SONG_LARGE_SET && !it.isPinned }
+                    .sortedWith(compareBy<LruEntry> { it.lastAccessedUtcMs }.thenBy { it.key })
+            }
+            for (candidate in songCandidates) {
+                if (totalBytes() <= limit) break
+                if (tryEvictEntry(candidate)) {
+                    evictedKeys.add(candidate.key)
+                    bytesFreed += candidate.sizeBytes
+                } else if (candidate.key !in skippedLeasedKeys) {
+                    skippedLeasedKeys.add(candidate.key)
+                }
+            }
+        }
+
+        return LruEvictionReport(
+            evictedKeys = evictedKeys,
+            skippedLeasedKeys = skippedLeasedKeys,
+            bytesFreed = bytesFreed,
+            remainingBytes = totalBytes(),
+        )
+    }
+
+    private fun tryEvictEntry(entry: LruEntry): Boolean {
+        val current = synchronized(lock) {
+            val latest = entries[entry.key]
+            if (latest == null || latest.isPinned) {
+                return false
+            }
+            latest
+        }
+
+        val leaseKey = when (current.kind) {
+            LruItemKind.USER_PCM -> {
+                if (current.takeId != null) ActiveTakeLeaseManager.takeKey(current.takeId) else current.key
+            }
+            LruItemKind.SONG_LARGE_SET -> {
+                if (current.songId != null) ActiveTakeLeaseManager.songKey(current.songId) else current.key
+            }
+        }
+
+        val result = leaseManager.twoPhaseDeleteAll(leaseKey, current.targetFiles)
+        val succeeded = result is TwoPhaseDeleteResult.Deleted || result is TwoPhaseDeleteResult.NotFound
+
+        if (succeeded) {
+            synchronized(lock) {
+                entries.remove(current.key)
+                persistLocked()
+            }
+        }
+        return succeeded
+    }
+
+    private fun persistLocked() {
+        indexStore?.save(entries.values.toList())
+    }
+
+    private fun validateProtectedFiles(entry: LruEntry) {
+        for (file in entry.targetFiles) {
+            require(!file.isDirectory) {
+                "Directories must not be added to LRU index: ${file.path}"
+            }
+            val rawName = file.name.lowercase()
+            val canonicalName = try {
+                file.canonicalFile.name.lowercase()
+            } catch (_: Exception) {
+                rawName
+            }
+            require(
+                rawName != MiswolfStorageLayout.META_JSON_FILE &&
+                    rawName != MiswolfStorageLayout.TAKE_SUMMARY_JSON_FILE &&
+                    canonicalName != MiswolfStorageLayout.META_JSON_FILE &&
+                    canonicalName != MiswolfStorageLayout.TAKE_SUMMARY_JSON_FILE,
+            ) {
+                "Protected metadata file must never be added to LRU index: ${file.name}"
+            }
+        }
+    }
+
+    companion object {
+        const val DEFAULT_MAX_BYTES: Long = 512L * 1024L * 1024L
+        const val HARD_MAX_BYTES: Long = 1_024L * 1024L * 1024L
+        const val MAX_UNPINNED_KARAOKE_TAKES_PER_SONG: Int = 10
+    }
+}
