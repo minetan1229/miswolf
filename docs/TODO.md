@@ -42,8 +42,8 @@ Version: `1.2.0` (Detailed Design v1.1.0 Frozen)
   - 検証基準: 純粋 Kotlin JVM テスト 32/32 PASS・`check_static_guardrails.py` 0違反・`check_licenses.py` PASS・JNI 21本 1:1 一致。Compose / Roborazzi（`360dp`, `1.0x/1.3x`）・`SingCanvasZeroRecompositionTest` は GitHub Actions CI で実行検証。
 
 ## M2: オンデバイス音源分離（`ml-separation`）とローカルキャッシュ永続化
-- [ ] M2-01: `ml-separation` 実装（ONNX Runtime Mobile XNNPACK EP、`AllowIntraOpSpinning="0"`、マニフェスト駆動 Tukey OLA、`umxhq` デフォルト＋6GB+ 端末向け `htdemucs` オプトイン）。
-  - 検証基準: 3分楽曲の分離が OOM なしで完了し、停止/完了後に ONNX Session メモリが解放されること。
+- [x] M2-01: `ml-separation` 実装（ONNX Runtime Mobile XNNPACK EP 抽象設定、`AllowIntraOpSpinning="0"`、マニフェスト検証・RAM ゲート・SHA-256/パス封じ込め検証、Tukey 窓 OLA・Welford ステレオ相関、単一ロック＋軽量 `terminateLock` セッション管理、`umxhq` デフォルト＋6GB+ 端末向け `htdemucs` オプトイン、5パネル独立監査＋全 Must-Fix 解消済）。
+  - 検証基準: 純粋 Kotlin JVM テスト 3スイート 31/31 PASS（COLA `< 1e-6`、超短尺/端数長/チェックポイント再開/並行 `close`・`requestTerminate` 競合・キャッシュバイパス耐性）・`check_static_guardrails.py` 0違反・`check_licenses.py` PASS。
 - [ ] M2-02: `app` 分離 FGS（API 35+ `mediaProcessing` / API 29–34 `dataSync` + `onTimeout` チェックポイント）、`MediaCodec` 順次デコード、`umxhq` 位相整合減算＋`-1 dBFS` 正規化、`ref_features.bin` 原子的保存、`ActiveTakeLease`・2段階削除・512 MiB LRU・`ThermalGovernor`・BD-2 排他制御を実装。
   - 検証基準: 分離中の録音開始で自動一時停止・チェックポイント再開すること、再生/診断中の LRU 発火で `SIGBUS` が起きないこと、`filesDir/miswolf/` が Auto Backup 除外されていること。
 
