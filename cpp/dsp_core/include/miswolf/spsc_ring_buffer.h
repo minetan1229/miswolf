@@ -15,12 +15,15 @@ template <typename T, size_t Capacity>
 class SpscRingBuffer {
     static_assert((Capacity & (Capacity - 1)) == 0 && Capacity >= 2, "Capacity must be a power of 2");
     static_assert(std::is_trivially_copyable_v<T>, "T must be trivially copyable");
+    static_assert(std::atomic<uint64_t>::is_always_lock_free,
+                  "SpscRingBuffer requires lock-free 64-bit atomics for real-time safety");
 
 public:
     static constexpr size_t kMask = Capacity - 1;
 
     SpscRingBuffer() noexcept = default;
 
+    // Must only be called when both producer and consumer are quiescent (stopped/joined).
     void reset() noexcept {
         write_pos_.store(0, std::memory_order_relaxed);
         read_pos_.store(0, std::memory_order_relaxed);

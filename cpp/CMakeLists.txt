@@ -4,10 +4,15 @@ project(miswolf_native LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 option(MISWOLF_BUILD_TESTS "Build Linux host ctest suite" ON)
 option(MISWOLF_ENABLE_ASAN_UBSAN "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(MISWOLF_ENABLE_TSAN "Enable ThreadSanitizer" OFF)
+
+if(MISWOLF_ENABLE_ASAN_UBSAN AND MISWOLF_ENABLE_TSAN)
+    message(FATAL_ERROR "MISWOLF_ENABLE_ASAN_UBSAN and MISWOLF_ENABLE_TSAN cannot be enabled simultaneously.")
+endif()
 
 # Deterministic IEEE-754 floating-point math across host and Android targets.
 add_compile_options(-Wall -Wextra -Wpedantic -ffp-contract=off -fno-fast-math)

@@ -50,9 +50,13 @@ public:
     void init(uint32_t expected_frames_hint = 0);
     void reset() noexcept;
 
+    // Standalone convenience entry point (runs internal FrameFrontend).
     MwStatus push_frame(const float* samples_2048,
                         bool discontinuity,
                         bool compute_h1_h2_candidate = true);
+
+    // Single-FFT seam for DspWorkerThread (DD-3 §1.3): consumes an already-computed FrameFrontendOutput.
+    MwStatus push_frontend_output(const FrameFrontendOutput& fe);
 
     MwStatus finalize(const ExtractConfig& cfg,
                       uint32_t total_samples,
@@ -63,6 +67,9 @@ public:
 
     uint32_t frame_count() const noexcept { return frame_count_; }
     uint32_t non_finite_count() const noexcept { return non_finite_count_; }
+    uint32_t clipped_frame_count() const noexcept { return clipped_frame_count_; }
+    uint32_t provisional_voiced_frame_count() const noexcept { return provisional_voiced_frame_count_; }
+    uint32_t provisional_voiced_clipped_count() const noexcept { return provisional_voiced_clipped_count_; }
 
 private:
     static constexpr size_t kStagingFrames = 64u;
@@ -75,13 +82,18 @@ private:
     std::array<std::array<float, kNumChannels>, kStagingFrames> staging_aos_{};
     std::array<uint8_t, kStagingFrames> staging_flags_{};
     std::array<FrameYinCandidates, kStagingFrames> staging_yin_{};
+    std::array<float, kStagingFrames> staging_h1_h2_ref_f0_{};
     size_t staging_count_ = 0;
 
     std::array<std::vector<float>, kNumChannels> soa_channels_{};
     std::vector<uint8_t> frame_flags_;
     std::vector<FrameYinCandidates> yin_candidates_;
+    std::vector<float> h1_h2_ref_f0_midi_;
     uint32_t frame_count_ = 0;
     uint32_t non_finite_count_ = 0;
+    uint32_t clipped_frame_count_ = 0;
+    uint32_t provisional_voiced_frame_count_ = 0;
+    uint32_t provisional_voiced_clipped_count_ = 0;
     bool initialized_ = false;
 };
 

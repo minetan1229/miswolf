@@ -120,7 +120,8 @@ MwStatus validate_features_content(const ExtractedFeaturesNative& feat) noexcept
     if (feat.tuning_offset_cent < -50.0f || feat.tuning_offset_cent > 50.0f) {
         return MW_ERR_FORMAT_CORRUPT;
     }
-    if (feat.source_type == MW_SOURCE_USER_TAKE && feat.tuning_offset_cent != 0.0f) {
+    if (feat.source_type == MW_SOURCE_USER_TAKE &&
+        (feat.tuning_offset_cent != 0.0f || (feat.global_valid_flags & kGlobalFlagTuningEstimated) != 0u)) {
         return MW_ERR_FORMAT_CORRUPT;
     }
     if (feat.soa_features.size() != static_cast<size_t>(feat.frame_count) * kNumChannels) {
@@ -140,6 +141,18 @@ MwStatus validate_features_content(const ExtractedFeaturesNative& feat) noexcept
         const uint8_t fl = feat.frame_flags[f];
         if ((fl & FLAG_RESERVED_MASK) != 0u) {
             return MW_ERR_FORMAT_CORRUPT;
+        }
+        const bool voiced = (fl & FLAG_VOICED) != 0u;
+        const bool clean = (fl & (FLAG_CLIPPED | FLAG_DISCONTINUITY)) == 0u;
+        if ((fl & FLAG_H1_H2_VALID) != 0u) {
+            if (feat.source_type != MW_SOURCE_USER_TAKE || !voiced || !clean) {
+                return MW_ERR_FORMAT_CORRUPT;
+            }
+        }
+        if ((fl & FLAG_JITTER_SHIMMER_VALID) != 0u) {
+            if (!voiced || !clean) {
+                return MW_ERR_FORMAT_CORRUPT;
+            }
         }
     }
     for (uint32_t ch = 0; ch < kNumChannels; ++ch) {

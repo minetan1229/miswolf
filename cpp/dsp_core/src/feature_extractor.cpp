@@ -196,8 +196,13 @@ void apply_adaptive_voiced_mask(uint32_t frame_count,
                                 std::array<std::vector<float>, kNumChannels>& soa,
                                 std::vector<uint8_t>& flags) {
     std::vector<float> rms_sorted = soa[MW_CH_RMS_DBFS];
-    std::sort(rms_sorted.begin(), rms_sorted.end());
-    const float p90_rms = percentile_sorted(rms_sorted, 0.90);
+    float p90_rms = -120.0f;
+    if (!rms_sorted.empty()) {
+        const size_t idx = std::min(rms_sorted.size() - 1u,
+                                    static_cast<size_t>(0.90 * static_cast<double>(rms_sorted.size() - 1u)));
+        std::nth_element(rms_sorted.begin(), rms_sorted.begin() + static_cast<ptrdiff_t>(idx), rms_sorted.end());
+        p90_rms = rms_sorted[idx];
+    }
     const float rms_thresh = std::max({noise_floor_dbfs + 10.0f, p90_rms - 28.0f, -55.0f});
 
     std::vector<uint8_t> primary_voiced(frame_count, 0u);
@@ -373,6 +378,7 @@ void extract_phrases_and_octave_consistency(uint32_t frame_count,
 // Phase 4: Validate H1-H2 on 5-frame steady vowels for source_type == 3.
 void validate_h1_h2(uint32_t frame_count,
                     uint8_t source_type,
+                    const std::vector<float>& h1_h2_ref_f0_midi,
                     std::array<std::vector<float>, kNumChannels>& soa,
                     std::vector<uint8_t>& flags) {
     if (source_type != MW_SOURCE_USER_TAKE) {
@@ -392,7 +398,8 @@ void validate_h1_h2(uint32_t frame_count,
         }
         const float f0_c = soa[MW_CH_F0_MIDI][t];
         const float hz_c = FrameFrontend::midi_to_hz(f0_c);
-        if (hz_c < 150.0f || hz_c > 350.0f) {
+        const float ref_f0 = (t < h1_h2_ref_f0_midi.size()) ? h1_h2_ref_f0_midi[t] : 0.0f;
+        if (hz_c < 150.0f || hz_c > 350.0f || ref_f0 <= 0.0f || std::fabs(f0_c - ref_f0) >= 0.25f) {
             soa[MW_CH_H1_H2_DB][t] = 0.0f;
             continue;
         }
@@ -554,6 +561,7 @@ void extract_guide_notes(const std::vector<MwPhraseBoundary>& phrases,
         uint32_t cur_start = ps;
         bool in_note = false;
         std::vector<float> cur_f0s;
+        std::vector<float> median_scratch;
         float cur_median = 0.0f;
         uint32_t pitch_dev_streak = 0;
         uint32_t unvoiced_gap = 0;
@@ -635,8 +643,8 @@ void extract_guide_notes(const std::vector<MwPhraseBoundary>& phrases,
                         note_peak_rms = std::max(note_peak_rms, soa[MW_CH_RMS_DBFS][k]);
                     }
                 }
-                std::vector<float> tmp = cur_f0s;
-                cur_median = median_copy(tmp);
+                median_scratch.assign(cur_f0s.begin(), cur_f0s.end());
+                cur_median = median_copy(median_scratch);
                 last_voiced_t = t;
                 continue;
             }
@@ -689,16 +697,16 @@ void extract_guide_notes(const std::vector<MwPhraseBoundary>& phrases,
                         note_peak_rms = std::max(note_peak_rms, soa[MW_CH_RMS_DBFS][k]);
                     }
                 }
-                std::vector<float> tmp = cur_f0s;
-                cur_median = median_copy(tmp);
+                median_scratch.assign(cur_f0s.begin(), cur_f0s.end());
+                cur_median = median_copy(median_scratch);
                 last_voiced_t = t;
                 continue;
             }
 
             cur_f0s.push_back(f0s);
             if ((cur_f0s.size() & 3u) == 0u || cur_f0s.size() <= 8u) {
-                std::vector<float> tmp = cur_f0s;
-                cur_median = median_copy(tmp);
+                median_scratch.assign(cur_f0s.begin(), cur_f0s.end());
+                cur_median = median_copy(median_scratch);
             }
             if (!valley_armed && rms > note_peak_rms) {
                 note_peak_rms = rms;
@@ -716,14 +724,18 @@ void extract_guide_notes(const std::vector<MwPhraseBoundary>& phrases,
                 filtered.push_back(n);
                 continue;
             }
-            // Same quantized semitone as previous kept note? Absorb into previous.
-            if (!filtered.empty() && filtered.back().target_midi_q == n.target_midi_q) {
+            // Same quantized semitone as immediately adjacent previous kept note? Absorb into previous.
+            if (!filtered.empty() &&
+                filtered.back().end_frame == n.start_frame &&
+                filtered.back().target_midi_q == n.target_midi_q) {
                 filtered.back().end_frame = n.end_frame;
                 populate_note_stats(filtered.back(), tuning_offset_cent, soa, flags);
                 continue;
             }
-            // Same quantized semitone as next note? Absorb into next.
-            if (i + 1u < ph_notes.size() && ph_notes[i + 1u].target_midi_q == n.target_midi_q) {
+            // Same quantized semitone as immediately adjacent next note? Absorb into next.
+            if (i + 1u < ph_notes.size() &&
+                n.end_frame == ph_notes[i + 1u].start_frame &&
+                ph_notes[i + 1u].target_midi_q == n.target_midi_q) {
                 ph_notes[i + 1u].start_frame = n.start_frame;
                 populate_note_stats(ph_notes[i + 1u], tuning_offset_cent, soa, flags);
                 continue;
@@ -945,15 +957,26 @@ void extract_nuances(uint32_t frame_count,
         }
         const uint32_t seg_len = seg_e - seg_s;
 
-        // Edge-replicated 200ms moving average detrending.
+        // O(N) prefix-sum edge-replicated 200ms moving average detrending.
+        std::vector<double> pref_f0(seg_len + 1u, 0.0);
+        for (uint32_t i = 0; i < seg_len; ++i) {
+            pref_f0[i + 1u] = pref_f0[i] + static_cast<double>(soa[MW_CH_F0_MIDI][seg_s + i]);
+        }
+        const double first_f0 = static_cast<double>(soa[MW_CH_F0_MIDI][seg_s]);
+        const double last_f0 = static_cast<double>(soa[MW_CH_F0_MIDI][seg_s + seg_len - 1u]);
+        const double inv_win = 1.0 / static_cast<double>(2 * kMaHalf + 1);
         r_cent.resize(seg_len);
         for (uint32_t i = 0; i < seg_len; ++i) {
-            double sum = 0.0;
-            for (int k = -kMaHalf; k <= kMaHalf; ++k) {
-                const int idx = std::clamp(static_cast<int>(i) + k, 0, static_cast<int>(seg_len) - 1);
-                sum += static_cast<double>(soa[MW_CH_F0_MIDI][seg_s + static_cast<uint32_t>(idx)]);
-            }
-            const double ma = sum / static_cast<double>(2 * kMaHalf + 1);
+            const int lo_raw = static_cast<int>(i) - kMaHalf;
+            const int hi_raw = static_cast<int>(i) + kMaHalf;
+            const int left_pad = (lo_raw < 0) ? -lo_raw : 0;
+            const int right_pad = (hi_raw >= static_cast<int>(seg_len)) ? (hi_raw - static_cast<int>(seg_len) + 1) : 0;
+            const uint32_t lo = static_cast<uint32_t>(std::max(0, lo_raw));
+            const uint32_t hi = static_cast<uint32_t>(std::min(static_cast<int>(seg_len) - 1, hi_raw));
+            const double sum = static_cast<double>(left_pad) * first_f0 +
+                               (pref_f0[hi + 1u] - pref_f0[lo]) +
+                               static_cast<double>(right_pad) * last_f0;
+            const double ma = sum * inv_win;
             r_cent[i] = static_cast<float>((static_cast<double>(soa[MW_CH_F0_MIDI][seg_s + i]) - ma) * 100.0);
         }
 
@@ -1034,11 +1057,14 @@ void extract_nuances(uint32_t frame_count,
         }
 
         // Merge adjacent passing windows and validate duration, cycles, and hysteresis zero-crossings.
+        std::vector<float> rates;
+        std::vector<double> crossings;
         size_t p_idx = 0;
         while (p_idx < passing.size() && out_vibratos.size() < kMaxVibratoSpans) {
             const uint32_t m_s = passing[p_idx].start;
             uint32_t m_e = passing[p_idx].end;
-            std::vector<float> rates{passing[p_idx].rate_hz};
+            rates.clear();
+            rates.push_back(passing[p_idx].rate_hz);
             ++p_idx;
             while (p_idx < passing.size() && passing[p_idx].start <= m_e) {
                 m_e = std::max(m_e, passing[p_idx].end);
@@ -1072,26 +1098,25 @@ void extract_nuances(uint32_t frame_count,
                 continue;
             }
 
-            win_sorted.assign(r_cent.begin() + static_cast<ptrdiff_t>(m_s),
-                              r_cent.begin() + static_cast<ptrdiff_t>(m_e));
+            win_sorted.assign(r_cent.begin() + static_cast<ptrdiff_t>(trim_s),
+                              r_cent.begin() + static_cast<ptrdiff_t>(trim_e));
             std::sort(win_sorted.begin(), win_sorted.end());
             const float extent_cent = 0.5f * (percentile_sorted(win_sorted, 0.90) - percentile_sorted(win_sorted, 0.10));
             if (extent_cent < 20.0f || extent_cent > 120.0f) {
                 continue;
             }
 
-            // ±5 cent hysteresis rising zero-crossing period consistency (ratio in [0.75, 1.33]).
-            std::vector<double> crossings;
+            // ±5 cent hysteresis rising zero-crossing period consistency over trimmed [trim_s, trim_e).
+            crossings.clear();
             int state = 0;  // -1: <= -5, +1: >= +5
-            for (uint32_t i = m_s; i < m_e; ++i) {
+            for (uint32_t i = trim_s; i < trim_e; ++i) {
                 const float v = r_cent[i];
                 if (v <= -5.0f) {
                     state = -1;
                 } else if (v >= 5.0f) {
                     if (state == -1) {
-                        // Linearly interpolate exact +5 crossing position for sub-frame precision.
                         double pos = static_cast<double>(i);
-                        if (i > m_s) {
+                        if (i > trim_s) {
                             const double v_prev = static_cast<double>(r_cent[i - 1u]);
                             const double dv = static_cast<double>(v) - v_prev;
                             if (dv > 1e-6) {
@@ -1188,24 +1213,29 @@ void compute_jitter_shimmer(uint32_t frame_count,
             continue;
         }
 
+        const uint32_t run_len = run_end - run_start;
+        std::vector<double> run_periods(run_len, 0.0);
+        std::vector<double> run_amps(run_len, 0.0);
+        for (uint32_t i = 0; i < run_len; ++i) {
+            const uint32_t idx = run_start + i;
+            const double hz = static_cast<double>(FrameFrontend::midi_to_hz(soa[MW_CH_F0_MIDI][idx]));
+            run_periods[i] = (hz > 1e-6) ? (1.0 / hz) : 0.0;
+            run_amps[i] = std::pow(10.0, static_cast<double>(soa[MW_CH_RMS_DBFS][idx]) / 20.0);
+        }
+
         for (uint32_t c = run_start + 5u; c + 5u < run_end; ++c) {
-            std::array<double, 11> periods{};
-            std::array<double, 11> amps{};
+            const uint32_t base = (c - 5u) - run_start;
             double sum_t = 0.0;
             double sum_a = 0.0;
-            for (size_t i = 0; i < 11u; ++i) {
-                const uint32_t idx = c - 5u + static_cast<uint32_t>(i);
-                const double hz = static_cast<double>(FrameFrontend::midi_to_hz(soa[MW_CH_F0_MIDI][idx]));
-                periods[i] = (hz > 1e-6) ? (1.0 / hz) : 0.0;
-                amps[i] = std::pow(10.0, static_cast<double>(soa[MW_CH_RMS_DBFS][idx]) / 20.0);
-                sum_t += periods[i];
-                sum_a += amps[i];
+            for (uint32_t i = 0; i < 11u; ++i) {
+                sum_t += run_periods[base + i];
+                sum_a += run_amps[base + i];
             }
             double diff_t = 0.0;
             double diff_a = 0.0;
-            for (size_t i = 1; i < 11u; ++i) {
-                diff_t += std::fabs(periods[i] - periods[i - 1u]);
-                diff_a += std::fabs(amps[i] - amps[i - 1u]);
+            for (uint32_t i = 1; i < 11u; ++i) {
+                diff_t += std::fabs(run_periods[base + i] - run_periods[base + i - 1u]);
+                diff_a += std::fabs(run_amps[base + i] - run_amps[base + i - 1u]);
             }
             const double mean_t = sum_t / 11.0;
             const double mean_a = sum_a / 11.0;
@@ -1242,6 +1272,7 @@ void IncrementalTakeAccumulator::init(uint32_t expected_frames_hint) {
         }
         frame_flags_.reserve(cap);
         yin_candidates_.reserve(cap);
+        h1_h2_ref_f0_midi_.reserve(cap);
     }
 }
 
@@ -1253,8 +1284,12 @@ void IncrementalTakeAccumulator::reset() noexcept {
     }
     frame_flags_.clear();
     yin_candidates_.clear();
+    h1_h2_ref_f0_midi_.clear();
     frame_count_ = 0;
     non_finite_count_ = 0;
+    clipped_frame_count_ = 0;
+    provisional_voiced_frame_count_ = 0;
+    provisional_voiced_clipped_count_ = 0;
 }
 
 void IncrementalTakeAccumulator::flush_staging() {
@@ -1273,7 +1308,46 @@ void IncrementalTakeAccumulator::flush_staging() {
                         staging_flags_.begin() + static_cast<ptrdiff_t>(staging_count_));
     yin_candidates_.insert(yin_candidates_.end(), staging_yin_.begin(),
                            staging_yin_.begin() + static_cast<ptrdiff_t>(staging_count_));
+    h1_h2_ref_f0_midi_.insert(h1_h2_ref_f0_midi_.end(), staging_h1_h2_ref_f0_.begin(),
+                              staging_h1_h2_ref_f0_.begin() + static_cast<ptrdiff_t>(staging_count_));
     staging_count_ = 0;
+}
+
+MwStatus IncrementalTakeAccumulator::push_frontend_output(const FrameFrontendOutput& fe) {
+    if (!initialized_) {
+        init();
+    }
+    if (frame_count_ >= kMaxFrames) {
+        return MW_ERR_SONG_TOO_LONG;
+    }
+
+    staging_aos_[staging_count_] = fe.channels;
+    staging_flags_[staging_count_] = fe.flags;
+    staging_yin_[staging_count_] = fe.yin;
+    staging_h1_h2_ref_f0_[staging_count_] = fe.h1_h2_ref_f0_midi;
+    ++staging_count_;
+    ++frame_count_;
+    non_finite_count_ += fe.non_finite_count;
+
+    const bool clipped = (fe.flags & FLAG_CLIPPED) != 0u;
+    if (clipped) {
+        ++clipped_frame_count_;
+    }
+    const bool prov_voiced = (fe.channels[MW_CH_RMS_DBFS] >= -55.0f) &&
+                             (fe.best_pitch_conf >= 0.65f) &&
+                             (fe.best_f0_midi >= 36.0f) && (fe.best_f0_midi <= 96.0f) &&
+                             ((fe.flags & FLAG_DISCONTINUITY) == 0u);
+    if (prov_voiced) {
+        ++provisional_voiced_frame_count_;
+        if (clipped) {
+            ++provisional_voiced_clipped_count_;
+        }
+    }
+
+    if (staging_count_ == kStagingFrames) {
+        flush_staging();
+    }
+    return MW_OK;
 }
 
 MwStatus IncrementalTakeAccumulator::push_frame(const float* samples_2048,
@@ -1290,17 +1364,7 @@ MwStatus IncrementalTakeAccumulator::push_frame(const float* samples_2048,
     }
 
     frontend_.process_frame(samples_2048, discontinuity, compute_h1_h2_candidate, &frame_out_);
-    staging_aos_[staging_count_] = frame_out_.channels;
-    staging_flags_[staging_count_] = frame_out_.flags;
-    staging_yin_[staging_count_] = frame_out_.yin;
-    ++staging_count_;
-    ++frame_count_;
-    non_finite_count_ += frame_out_.non_finite_count;
-
-    if (staging_count_ == kStagingFrames) {
-        flush_staging();
-    }
-    return MW_OK;
+    return push_frontend_output(frame_out_);
 }
 
 MwStatus IncrementalTakeAccumulator::finalize(const ExtractConfig& cfg,
@@ -1369,7 +1433,7 @@ MwStatus IncrementalTakeAccumulator::finalize(const ExtractConfig& cfg,
     extract_phrases_and_octave_consistency(frame_count_, yin_candidates_, soa_channels_, frame_flags_, phrases);
 
     // Phase 4: H1-H2 steady vowel validation.
-    validate_h1_h2(frame_count_, cfg.source_type, soa_channels_, frame_flags_);
+    validate_h1_h2(frame_count_, cfg.source_type, h1_h2_ref_f0_midi_, soa_channels_, frame_flags_);
     report_progress(progress_pct, 88);
 
     if (is_cancelled(cancel_flag)) {
@@ -1418,7 +1482,7 @@ MwStatus IncrementalTakeAccumulator::finalize(const ExtractConfig& cfg,
             dst[t] = std::isfinite(v) ? v : 0.0f;
         }
     }
-    out->frame_flags = frame_flags_;
+    out->frame_flags = std::move(frame_flags_);
     out->phrase_boundaries = std::move(phrases);
     out->guide_notes = std::move(guide_notes);
     out->vibrato_spans = std::move(vibratos);

@@ -14,6 +14,15 @@ constexpr float kMinValidMidi = 36.0f;
 constexpr float kMaxValidMidi = 96.0f;
 constexpr float kYinThreshold = 0.15f;
 
+// Exact precomputed FFT bin bounds for 48,000 Hz / 4096-pt FFT (df = 11.71875 Hz).
+constexpr size_t kBin80HzLo = 7u;      // 7 * 11.71875 = 82.03125 Hz >= 80 Hz
+constexpr size_t kBin250HzHi = 21u;    // 21 * 11.71875 = 246.09375 Hz <= 250 Hz
+constexpr size_t kBin250HzLo = 22u;    // 22 * 11.71875 = 257.8125 Hz >= 250 Hz
+constexpr size_t kBin1000HzHi = 85u;   // 85 * 11.71875 = 996.09375 Hz <= 1000 Hz
+constexpr size_t kBin2500HzLo = 214u;  // 214 * 11.71875 = 2507.8125 Hz >= 2500 Hz
+constexpr size_t kBin4000HzHi = 341u;  // 341 * 11.71875 = 3996.09375 Hz <= 4000 Hz
+constexpr size_t kBin8000HzHi = 682u;  // 682 * 11.71875 = 7992.1875 Hz <= 8000 Hz
+
 // Compile-time precomputed linear regression constants for CPP over q in [23, 738].
 constexpr size_t kCppQMin = 23u;
 constexpr size_t kCppQMax = 738u;
@@ -95,8 +104,10 @@ void FrameFrontend::init() {
     yin_b_imag_.assign(kFrontendFftSize, 0.0f);
     mag_spectrum_.assign(kFrontendSpectrumBins, 0.0f);
     prev_norm_mag_.assign(kFrontendSpectrumBins, 0.0f);
+    yin_prefix_sq_.assign(kFrameSizeSamples + 1u, 0.0);
     yin_diff_.assign(kYinTauComputeMax + 1u, 0.0);
     yin_cmnd_.assign(kYinTauComputeMax + 1u, 1.0);
+    initialized_ = true;
     has_prev_frame_ = false;
 }
 
@@ -106,11 +117,14 @@ void FrameFrontend::reset_state() noexcept {
 }
 
 float FrameFrontend::compute_hnr_db(const float* windowed_2048, float f0_hz) const noexcept {
-    if (!windowed_2048 || !(f0_hz > 0.0f) || !std::isfinite(f0_hz)) {
+    if (!initialized_ || !windowed_2048 || !(f0_hz > 0.0f) || !std::isfinite(f0_hz)) {
         return 0.0f;
     }
-    const int tau_raw = static_cast<int>(std::lround(static_cast<double>(kSampleRateHz) / static_cast<double>(f0_hz)));
-    const size_t tau0 = static_cast<size_t>(std::clamp(tau_raw, static_cast<int>(kYinSearchMin), static_cast<int>(kYinSearchMax)));
+    const double tau_clamped = std::clamp(
+        static_cast<double>(kSampleRateHz) / static_cast<double>(f0_hz),
+        static_cast<double>(kYinSearchMin),
+        static_cast<double>(kYinSearchMax));
+    const size_t tau0 = static_cast<size_t>(std::lround(tau_clamped));
 
     double r0 = 0.0;
     for (size_t n = 0; n < kFrameSizeSamples; ++n) {
@@ -185,7 +199,7 @@ float FrameFrontend::compute_h1_h2_db(float f0_hz) const noexcept {
         const double denom = lm - 2.0 * l0 + lp;
         if (denom < -1e-12) {
             const double delta = std::clamp(0.5 * (lm - lp) / denom, -0.5, 0.5);
-            return static_cast<float>(l0 - 0.25 * (lm - lp) * delta);
+            return static_cast<float>(l0 + 0.5 * (lp - lm) * delta + 0.5 * denom * delta * delta);
         }
         return static_cast<float>(l0);
     };
@@ -205,23 +219,23 @@ void FrameFrontend::compute_yin_candidates(const float* clean_2048,
     *out_best_hz = 0.0f;
     *out_best_conf = 0.0f;
 
-    // Energy of first window [0..W_yin-1] in double.
-    double e0 = 0.0;
-    for (size_t j = 0; j < kYinWindowSize; ++j) {
+    // Prefix sum of squares over B = x[0..1762] for O(1) drift-free e_tau lookup.
+    const size_t b_len = kYinWindowSize + kYinTauComputeMax;  // 1763 <= 2048
+    yin_prefix_sq_[0] = 0.0;
+    for (size_t j = 0; j < b_len; ++j) {
         const double v = static_cast<double>(clean_2048[j]);
-        e0 += v * v;
+        yin_prefix_sq_[j + 1u] = yin_prefix_sq_[j] + v * v;
     }
+    const double e0 = yin_prefix_sq_[kYinWindowSize];
     if (e0 <= 1e-12) {
         return;
     }
 
     // FFT cross-correlation: r(tau) = IFFT(conj(FFT(A)) * FFT(B))[tau]
-    // A = x[0..1023], B = x[0..1762], zero-padded to 4096.
     std::memcpy(yin_a_real_.data(), clean_2048, kYinWindowSize * sizeof(float));
     std::fill(yin_a_real_.begin() + static_cast<ptrdiff_t>(kYinWindowSize), yin_a_real_.end(), 0.0f);
     std::fill(yin_a_imag_.begin(), yin_a_imag_.end(), 0.0f);
 
-    const size_t b_len = kYinWindowSize + kYinTauComputeMax;  // 1763 <= 2048
     std::memcpy(yin_b_real_.data(), clean_2048, b_len * sizeof(float));
     std::fill(yin_b_real_.begin() + static_cast<ptrdiff_t>(b_len), yin_b_real_.end(), 0.0f);
     std::fill(yin_b_imag_.begin(), yin_b_imag_.end(), 0.0f);
@@ -230,7 +244,6 @@ void FrameFrontend::compute_yin_candidates(const float* clean_2048,
     fft_.forward_complex(yin_b_real_.data(), yin_b_imag_.data());
 
     for (size_t k = 0; k < kFrontendFftSize; ++k) {
-        // conj(A) * B = (ar - i*ai) * (br + i*bi) = (ar*br + ai*bi) + i*(ar*bi - ai*br)
         const float ar = yin_a_real_[k];
         const float ai = yin_a_imag_[k];
         const float br = yin_b_real_[k];
@@ -240,28 +253,13 @@ void FrameFrontend::compute_yin_candidates(const float* clean_2048,
     }
     fft_.inverse_complex(yin_a_real_.data(), yin_a_imag_.data());
 
-    // Compute d(tau) for tau in [1..739] with periodic energy recomputation to avoid drift.
-    double e_tau = e0;
+    // Compute d(tau) and CMND d'(tau) for tau in [1..739].
     double running_sum = 0.0;
     yin_diff_[0] = 0.0;
     yin_cmnd_[0] = 1.0;
 
     for (size_t tau = kYinTauComputeMin; tau <= kYinTauComputeMax; ++tau) {
-        if ((tau % 100u) == 0u) {
-            e_tau = 0.0;
-            for (size_t j = 0; j < kYinWindowSize; ++j) {
-                const double v = static_cast<double>(clean_2048[j + tau]);
-                e_tau += v * v;
-            }
-        } else {
-            const double out_v = static_cast<double>(clean_2048[tau - 1u]);
-            const double in_v = static_cast<double>(clean_2048[tau - 1u + kYinWindowSize]);
-            e_tau += in_v * in_v - out_v * out_v;
-            if (e_tau < 0.0) {
-                e_tau = 0.0;
-            }
-        }
-
+        const double e_tau = std::max(0.0, yin_prefix_sq_[tau + kYinWindowSize] - yin_prefix_sq_[tau]);
         const double r_tau = static_cast<double>(yin_a_real_[tau]);
         const double d = std::max(0.0, e0 + e_tau - 2.0 * r_tau);
         yin_diff_[tau] = d;
@@ -296,7 +294,7 @@ void FrameFrontend::compute_yin_candidates(const float* clean_2048,
         double y_hat = y0;
         if (denom > 1e-12) {
             delta = std::clamp(0.5 * (ym - yp) / denom, -0.5, 0.5);
-            y_hat = y0 - 0.25 * (ym - yp) * delta;
+            y_hat = y0 + 0.5 * (yp - ym) * delta + 0.5 * denom * delta * delta;
         }
         const double tau_hat = std::max(static_cast<double>(tau) + delta, 1.0);
         const float hz = static_cast<float>(static_cast<double>(kSampleRateHz) / tau_hat);
@@ -318,15 +316,13 @@ void FrameFrontend::compute_yin_candidates(const float* clean_2048,
         if (yin_cmnd_[tau] <= yin_cmnd_[tau - 1u] && yin_cmnd_[tau] < yin_cmnd_[tau + 1u]) {
             RawMin m{};
             if (eval_tau(tau, &m)) {
-                if (first_below_thresh_raw_idx < 0 && m.cmnd < kYinThreshold) {
-                    if (num_minima < minima.size()) {
+                const bool is_first_fundamental = (first_below_thresh_raw_idx < 0 && m.cmnd < kYinThreshold);
+                if (num_minima < minima.size()) {
+                    if (is_first_fundamental) {
                         first_below_thresh_raw_idx = static_cast<int>(num_minima);
                     }
-                }
-                if (num_minima < minima.size()) {
                     minima[num_minima++] = m;
                 } else {
-                    // Replace worst confidence entry (preserving first_below_thresh_raw_idx).
                     size_t worst = 0;
                     for (size_t i = 1; i < minima.size(); ++i) {
                         if (static_cast<int>(i) == first_below_thresh_raw_idx) continue;
@@ -335,7 +331,10 @@ void FrameFrontend::compute_yin_candidates(const float* clean_2048,
                             worst = i;
                         }
                     }
-                    if (static_cast<int>(worst) != first_below_thresh_raw_idx && m.conf > minima[worst].conf) {
+                    if (is_first_fundamental) {
+                        minima[worst] = m;
+                        first_below_thresh_raw_idx = static_cast<int>(worst);
+                    } else if (static_cast<int>(worst) != first_below_thresh_raw_idx && m.conf > minima[worst].conf) {
                         minima[worst] = m;
                     }
                 }
@@ -344,7 +343,6 @@ void FrameFrontend::compute_yin_candidates(const float* clean_2048,
     }
 
     if (num_minima == 0) {
-        // Fallback to global minimum in [23..738].
         size_t best_tau = kYinSearchMin;
         double best_v = yin_cmnd_[kYinSearchMin];
         for (size_t tau = kYinSearchMin + 1u; tau <= kYinSearchMax; ++tau) {
@@ -367,7 +365,6 @@ void FrameFrontend::compute_yin_candidates(const float* clean_2048,
         return;
     }
 
-    // Real-time / single-frame best: first minimum below 0.15, else highest confidence minimum.
     size_t best_raw_idx = 0;
     if (first_below_thresh_raw_idx >= 0) {
         best_raw_idx = static_cast<size_t>(first_below_thresh_raw_idx);
@@ -382,7 +379,6 @@ void FrameFrontend::compute_yin_candidates(const float* clean_2048,
     *out_best_hz = minima[best_raw_idx].f0_hz;
     *out_best_conf = minima[best_raw_idx].conf;
 
-    // Remember the tau of first_below_thresh before sorting by confidence.
     const size_t fundamental_tau = (first_below_thresh_raw_idx >= 0)
         ? minima[static_cast<size_t>(first_below_thresh_raw_idx)].tau
         : 0u;
@@ -390,7 +386,6 @@ void FrameFrontend::compute_yin_candidates(const float* clean_2048,
         ? minima[static_cast<size_t>(first_below_thresh_raw_idx)]
         : RawMin{};
 
-    // Sort minima by confidence descending (stable insertion sort, zero allocation).
     for (size_t i = 1; i < num_minima; ++i) {
         const RawMin key = minima[i];
         size_t j = i;
@@ -413,7 +408,6 @@ void FrameFrontend::compute_yin_candidates(const float* clean_2048,
         }
     }
 
-    // Guarantee the fundamental candidate (smallest tau with d'(tau) < 0.15) is always in Top-M.
     if (fundamental_tau != 0u && out_yin->first_fundamental_idx < 0 && keep > 0) {
         const size_t slot = keep - 1u;
         out_yin->candidates[slot].f0_midi = fundamental_saved.f0_midi;
@@ -426,8 +420,11 @@ void FrameFrontend::process_frame(const float* samples_2048,
                                   bool discontinuity,
                                   bool compute_h1_h2_candidate,
                                   FrameFrontendOutput* out) noexcept {
+    if (!out) {
+        return;
+    }
     *out = FrameFrontendOutput{};
-    if (!samples_2048) {
+    if (!samples_2048 || !initialized_) {
         return;
     }
 
@@ -470,32 +467,46 @@ void FrameFrontend::process_frame(const float* samples_2048,
     std::fill(fft_imag_.begin(), fft_imag_.end(), 0.0f);
     fft_.forward_complex(fft_real_.data(), fft_imag_.data());
 
-    // Magnitude spectrum M_t[k] for k = 0..2048 + spectral features.
+    // Magnitude spectrum M_t[k] for k = 0..2048 + spectral features (branchless bin ranges, no std::hypot).
     double norm_sq = 0.0;
     double centroid_num = 0.0;
     double centroid_den = 0.0;
     double e_core = 0.0;
     double e_band = 0.0;
+    double e_80_250 = 0.0;
+    double e_250_1000 = 0.0;
 
-    mag_spectrum_[0] = std::hypot(fft_real_[0], fft_imag_[0]);
+    {
+        const double re0 = static_cast<double>(fft_real_[0]);
+        const double im0 = static_cast<double>(fft_imag_[0]);
+        mag_spectrum_[0] = static_cast<float>(std::sqrt(re0 * re0 + im0 * im0));
+    }
+
     for (size_t k = 1; k < kFrontendSpectrumBins; ++k) {
-        const float mag = std::hypot(fft_real_[k], fft_imag_[k]);
-        mag_spectrum_[k] = mag;
-        const double md = static_cast<double>(mag);
-        const double md2 = md * md;
+        const double re = static_cast<double>(fft_real_[k]);
+        const double im = static_cast<double>(fft_imag_[k]);
+        const double md2 = re * re + im * im;
+        const double md = std::sqrt(md2);
+        mag_spectrum_[k] = static_cast<float>(md);
         norm_sq += md2;
 
-        const double fk = static_cast<double>(k) * static_cast<double>(kDfHz);
-        centroid_num += fk * md;
+        centroid_num += static_cast<double>(k) * md;
         centroid_den += md;
 
-        if (fk >= 80.0 && fk <= 8000.0) {
+        if (k >= kBin80HzLo && k <= kBin8000HzHi) {
             e_band += md2;
-            if (fk >= 2500.0 && fk <= 4000.0) {
+            if (k <= kBin250HzHi) {
+                e_80_250 += md2;
+            } else if (k >= kBin250HzLo && k <= kBin1000HzHi) {
+                e_250_1000 += md2;
+            } else if (k >= kBin2500HzLo && k <= kBin4000HzHi) {
                 e_core += md2;
             }
         }
     }
+
+    out->band_energy_80_250 = sanitize_float(static_cast<float>(e_80_250), 0.0f);
+    out->band_energy_250_1000 = sanitize_float(static_cast<float>(e_250_1000), 0.0f);
 
     // Spectral flux (ch 6).
     const float norm_t = std::max(static_cast<float>(std::sqrt(norm_sq)), 1e-6f);
@@ -524,7 +535,7 @@ void FrameFrontend::process_frame(const float* samples_2048,
 
     // Spectral centroid Hz (ch 8).
     const float centroid_hz = sanitize_float(
-        static_cast<float>(centroid_num / std::max(centroid_den, 1e-12)), 0.0f);
+        static_cast<float>((centroid_num * static_cast<double>(kDfHz)) / std::max(centroid_den, 1e-12)), 0.0f);
     out->channels[MW_CH_CENTROID_HZ] = centroid_hz;
 
     // 3. YIN FFT cross-correlation & Top-M candidates.
@@ -554,8 +565,10 @@ void FrameFrontend::process_frame(const float* samples_2048,
     // 6. H1-H2 candidate (ch 9, validated in offline finalizer for source_type == 3).
     if (compute_h1_h2_candidate && out->best_f0_hz >= 150.0f && out->best_f0_hz <= 350.0f) {
         out->channels[MW_CH_H1_H2_DB] = compute_h1_h2_db(out->best_f0_hz);
+        out->h1_h2_ref_f0_midi = sanitize_float(out->best_f0_midi, 0.0f);
     } else {
         out->channels[MW_CH_H1_H2_DB] = 0.0f;
+        out->h1_h2_ref_f0_midi = 0.0f;
     }
 
     // Final output sanitization guard.
@@ -566,6 +579,7 @@ void FrameFrontend::process_frame(const float* samples_2048,
 
 void RealtimePitchTracker::init() {
     frontend_.init();
+    initialized_ = true;
     reset();
 }
 
@@ -593,7 +607,6 @@ float RealtimePitchTracker::compute_vibrato_center_median() const noexcept {
     for (size_t i = 0; i < vib_count_; ++i) {
         sorted[i] = vib_ring_[i];
     }
-    // Fixed-size insertion sort (zero heap allocation).
     for (size_t i = 1; i < vib_count_; ++i) {
         const float key = sorted[i];
         size_t j = i;
@@ -609,24 +622,22 @@ float RealtimePitchTracker::compute_vibrato_center_median() const noexcept {
     return 0.5f * (sorted[vib_count_ / 2u - 1u] + sorted[vib_count_ / 2u]);
 }
 
-void RealtimePitchTracker::process_frame(const float* samples_2048,
-                                         bool discontinuity,
-                                         RealtimePitchFrame* out) noexcept {
-    *out = RealtimePitchFrame{};
-    if (!samples_2048) {
+void RealtimePitchTracker::process_frontend_output(const FrameFrontendOutput& fe,
+                                                   RealtimePitchFrame* out) noexcept {
+    if (!out) {
         return;
     }
+    *out = RealtimePitchFrame{};
 
-    frontend_.process_frame(samples_2048, discontinuity, false, &frontend_out_);
-
-    const float rms_dbfs = frontend_out_.channels[MW_CH_RMS_DBFS];
-    const float conf = frontend_out_.best_pitch_conf;
-    const float raw_midi = frontend_out_.best_f0_midi;
+    const float rms_dbfs = fe.channels[MW_CH_RMS_DBFS];
+    const float conf = fe.best_pitch_conf;
+    const float raw_midi = fe.best_f0_midi;
+    const bool discontinuity = (fe.flags & FLAG_DISCONTINUITY) != 0u;
 
     out->rms_dbfs = rms_dbfs;
     out->pitch_confidence = conf;
-    out->non_finite_count = frontend_out_.non_finite_count;
-    out->flags = frontend_out_.flags;
+    out->non_finite_count = fe.non_finite_count;
+    out->flags = fe.flags;
 
     const bool voiced = (rms_dbfs >= -55.0f) && (conf >= 0.65f) &&
                         (raw_midi >= kMinValidMidi) && (raw_midi <= kMaxValidMidi) &&
@@ -670,6 +681,21 @@ void RealtimePitchTracker::process_frame(const float* samples_2048,
         ++vib_count_;
     }
     out->vibrato_center_midi = compute_vibrato_center_median();
+}
+
+void RealtimePitchTracker::process_frame(const float* samples_2048,
+                                         bool discontinuity,
+                                         RealtimePitchFrame* out) noexcept {
+    if (!out) {
+        return;
+    }
+    *out = RealtimePitchFrame{};
+    if (!samples_2048 || !initialized_) {
+        return;
+    }
+
+    frontend_.process_frame(samples_2048, discontinuity, false, &frontend_out_);
+    process_frontend_output(frontend_out_, out);
 }
 
 }  // namespace miswolf

@@ -1,3 +1,5 @@
+find_package(Threads REQUIRED)
+
 add_executable(test_contracts_v2
     test_contracts_v2.cpp
 )
@@ -21,7 +23,7 @@ add_executable(test_dsp_core_suite
 target_link_libraries(test_dsp_core_suite
     PRIVATE
         miswolf_dsp_core
-        pthread
+        Threads::Threads
 )
 
 set(MISWOLF_DSP_TESTS
@@ -50,6 +52,12 @@ if(NOT MISWOLF_ENABLE_ASAN_UBSAN AND NOT MISWOLF_ENABLE_TSAN)
     target_link_libraries(test_rt_zero_alloc
         PRIVATE
             miswolf_dsp_core
+    )
+    target_link_options(test_rt_zero_alloc
+        PRIVATE
+            -Wl,--wrap=malloc
+            -Wl,--wrap=calloc
+            -Wl,--wrap=realloc
     )
     add_test(NAME test_rt_zero_alloc COMMAND test_rt_zero_alloc)
 endif()

@@ -42,6 +42,9 @@ struct FrameFrontendOutput {
     float best_f0_midi = 0.0f;
     float best_f0_hz = 0.0f;
     float best_pitch_conf = 0.0f;
+    float h1_h2_ref_f0_midi = 0.0f;   // Raw YIN F0 at which H1-H2 candidate was evaluated
+    float band_energy_80_250 = 0.0f;  // Sum |M[k]|^2 over [80, 250] Hz (for DD-3 Tier-0 HPF check)
+    float band_energy_250_1000 = 0.0f;  // Sum |M[k]|^2 over [250, 1000] Hz
 };
 
 struct RealtimePitchFrame {
@@ -98,13 +101,15 @@ private:
     std::vector<float> yin_b_imag_;      // 4096
     std::vector<float> mag_spectrum_;    // 2049
     std::vector<float> prev_norm_mag_;   // 2049
+    std::vector<double> yin_prefix_sq_;  // 2049
     std::vector<double> yin_diff_;       // 740
     std::vector<double> yin_cmnd_;       // 740
+    bool initialized_ = false;
     bool has_prev_frame_ = false;
 };
 
 // Single-threaded real-time pitch tracker for Sing mode.
-// Zero heap allocations and zero locks in process_frame().
+// Zero heap allocations and zero locks in process_frame() and process_frontend_output().
 class RealtimePitchTracker {
 public:
     RealtimePitchTracker() = default;
@@ -112,9 +117,14 @@ public:
     void init();
     void reset() noexcept;
 
+    // Standalone convenience entry point (runs internal FrameFrontend).
     void process_frame(const float* samples_2048,
                        bool discontinuity,
                        RealtimePitchFrame* out) noexcept;
+
+    // Single-FFT seam for DspWorkerThread (DD-3 §1.3): consumes an already-computed FrameFrontendOutput.
+    void process_frontend_output(const FrameFrontendOutput& fe,
+                                 RealtimePitchFrame* out) noexcept;
 
 private:
     static float median3(float a, float b, float c) noexcept;
@@ -132,6 +142,7 @@ private:
     std::array<float, kVibWindow> vib_ring_{};
     size_t vib_head_ = 0;
     size_t vib_count_ = 0;
+    bool initialized_ = false;
 };
 
 }  // namespace miswolf

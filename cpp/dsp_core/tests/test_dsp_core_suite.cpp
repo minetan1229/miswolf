@@ -472,8 +472,8 @@ bool test_polyphase_fir_resampler() {
         REQUIRE(check_passband(PolyphaseResampler::Direction::k48000To44100, 48000.0, 44100.0, f), "48->44.1 passband failed");
     }
 
-    // (b) Stopband / aliasing rejection >= 80 dB at 22.5-23.5 kHz when downsampling 48k -> 44.1k.
-    for (double f : {22500.0, 23000.0, 23500.0}) {
+    // (b) Stopband / aliasing rejection >= 85 dB at 22.05-23.5 kHz when downsampling 48k -> 44.1k.
+    for (double f : {22050.0, 22500.0, 23000.0, 23500.0}) {
         auto in = synth_sine(f, 48000u, 0.8, 48000.0);
         PolyphaseResampler rs(PolyphaseResampler::Direction::k48000To44100);
         std::vector<float> out;
@@ -491,7 +491,7 @@ bool test_polyphase_fir_resampler() {
         const double out_rms = std::sqrt(out_e / static_cast<double>(out.size() - 2u * margin));
         const double in_rms = std::sqrt(in_e / static_cast<double>(in.size() - 2u * margin));
         const double atten_db = 20.0 * std::log10(in_rms / std::max(out_rms, 1e-12));
-        REQUIRE(atten_db >= 80.0, "stopband attenuation < 80 dB at " + std::to_string(f) + "Hz: got " + std::to_string(atten_db));
+        REQUIRE(atten_db >= 85.0, "stopband attenuation < 85 dB at " + std::to_string(f) + "Hz: got " + std::to_string(atten_db));
     }
 
     // (c) Impulse centroid group delay error <= 0.5 samples.
@@ -518,6 +518,32 @@ bool test_polyphase_fir_resampler() {
             : (static_cast<double>(imp_in) * 44100.0 / 48000.0);
         const double err = std::fabs(centroid - expected);
         REQUIRE(err <= 0.5, "group delay centroid error > 0.5 samples: got " + std::to_string(err));
+    }
+
+    // (d) Chunked streaming equivalence + double-flush idempotency.
+    {
+        auto in = synth_sine(1000.0, 48000u, 0.5, 48000.0);
+        PolyphaseResampler rs_bulk(PolyphaseResampler::Direction::k48000To44100);
+        std::vector<float> out_bulk;
+        rs_bulk.process(in.data(), in.size(), out_bulk);
+        rs_bulk.flush(out_bulk);
+
+        PolyphaseResampler rs_chunk(PolyphaseResampler::Direction::k48000To44100);
+        std::vector<float> out_chunk;
+        for (size_t off = 0; off < in.size(); off += 317u) {
+            const size_t n = std::min<size_t>(317u, in.size() - off);
+            rs_chunk.process(in.data() + off, n, out_chunk);
+        }
+        rs_chunk.flush(out_chunk);
+        const size_t after_first_flush = out_chunk.size();
+        const size_t second_flush = rs_chunk.flush(out_chunk);
+        REQUIRE(second_flush == 0u && out_chunk.size() == after_first_flush, "double flush not idempotent");
+        REQUIRE(out_chunk.size() == out_bulk.size(), "chunked output length mismatch");
+        float max_diff = 0.0f;
+        for (size_t i = 0; i < out_bulk.size(); ++i) {
+            max_diff = std::max(max_diff, std::fabs(out_chunk[i] - out_bulk[i]));
+        }
+        REQUIRE(max_diff < 1e-6f, "chunked vs bulk resampler mismatch");
     }
     return true;
 }

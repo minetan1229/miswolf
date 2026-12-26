@@ -8,7 +8,9 @@
 
 namespace miswolf {
 
-// DD-2 §7: Rational polyphase FIR resampler (44.1kHz <-> 48kHz, 65 taps/phase, Kaiser beta=8.6).
+// DD-2 §7: Rational polyphase FIR resampler (44.1kHz <-> 48kHz, 97 taps/phase, Kaiser beta=8.6).
+// 97 taps/phase (~60.6 KiB / ~55.7 KiB) achieves both >85 dB passband SNR at 18 kHz
+// and >=85 dB stopband attenuation at 22,050 Hz in both directions.
 class PolyphaseResampler {
 public:
     enum class Direction {
@@ -16,7 +18,7 @@ public:
         k48000To44100,  // L = 147, M = 160
     };
 
-    static constexpr uint32_t kTapsPerPhase = 65u;
+    static constexpr uint32_t kTapsPerPhase = 97u;
 
     PolyphaseResampler() = default;
     explicit PolyphaseResampler(Direction dir);
@@ -27,17 +29,19 @@ public:
     // Streaming chunk resampling with zero-delay group delay alignment.
     size_t process(const float* in, size_t in_count, std::vector<float>& out);
 
-    // Flush tail samples at end of stream (matching exact rational output length).
+    // Idempotent tail flush at end of stream (matching exact rational output length).
     size_t flush(std::vector<float>& out);
 
 private:
+    size_t process_internal(const float* in, size_t in_count, std::vector<float>& out, bool count_input);
+
     uint32_t up_ = 160u;    // L
     uint32_t down_ = 147u;  // M
     uint32_t phase_ = 0u;
     uint64_t total_in_ = 0u;
     uint64_t total_out_ = 0u;
     uint32_t delay_samples_ = 0u;
-    bool delay_primed_ = false;
+    bool flushed_ = false;
     std::vector<float> coeffs_;   // [up_ * kTapsPerPhase]
     std::vector<float> history_;  // sliding input buffer
 };

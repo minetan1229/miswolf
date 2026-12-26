@@ -23,6 +23,10 @@ double bessel_i0(double x) noexcept {
     return sum;
 }
 
+inline float sanitize_sample(float x) noexcept {
+    return std::isfinite(x) ? x : 0.0f;
+}
+
 inline float lagrange3(const float* x, size_t n, double pos) noexcept {
     const int64_t i1 = static_cast<int64_t>(std::floor(pos));
     const double mu = pos - static_cast<double>(i1);
@@ -30,7 +34,7 @@ inline float lagrange3(const float* x, size_t n, double pos) noexcept {
         if (idx < 0 || idx >= static_cast<int64_t>(n)) {
             return 0.0;
         }
-        return static_cast<double>(x[idx]);
+        return static_cast<double>(sanitize_sample(x[idx]));
     };
     const double y0 = sample(i1 - 1);
     const double y1 = sample(i1);
@@ -59,13 +63,13 @@ void PolyphaseResampler::init(Direction dir) {
     }
 
     const uint32_t total_taps = up_ * kTapsPerPhase;
-    const uint32_t half_taps = (kTapsPerPhase - 1u) / 2u;  // 32
+    const uint32_t half_taps = (kTapsPerPhase - 1u) / 2u;  // 48
     const double center = static_cast<double>(half_taps * up_);  // Exact integer multiple of up_ -> zero phase offset
-    const double fc = 0.915 * std::min(0.5 / static_cast<double>(up_), 0.5 / static_cast<double>(down_));
+    const double fc = 0.895 * std::min(0.5 / static_cast<double>(up_), 0.5 / static_cast<double>(down_));
     constexpr double kBeta = 8.6;
     const double inv_i0_beta = 1.0 / bessel_i0(kBeta);
 
-    // Symmetric prototype lowpass filter centered at exact k = 32 * up_ (64*up_ + 1 active taps), DC gain = up_.
+    // Symmetric prototype lowpass filter centered at exact k = 48 * up_ (96*up_ + 1 active taps), DC gain = up_.
     std::vector<double> proto(total_taps, 0.0);
     double sum = 0.0;
     const uint32_t active_end = 2u * half_taps * up_;
@@ -92,7 +96,7 @@ void PolyphaseResampler::init(Direction dir) {
         }
     }
 
-    // Group delay in input samples = (kTapsPerPhase - 1) / 2 = 32.
+    // Group delay in input samples = (kTapsPerPhase - 1) / 2 = 48.
     delay_samples_ = (kTapsPerPhase - 1u) / 2u;
     reset();
 }
@@ -101,27 +105,26 @@ void PolyphaseResampler::reset() noexcept {
     phase_ = 0u;
     total_in_ = 0u;
     total_out_ = 0u;
-    delay_primed_ = false;
+    flushed_ = false;
     history_.assign(delay_samples_, 0.0f);
 }
 
-size_t PolyphaseResampler::process(const float* in, size_t in_count, std::vector<float>& out) {
+size_t PolyphaseResampler::process_internal(const float* in, size_t in_count, std::vector<float>& out, bool count_input) {
     if (in == nullptr || in_count == 0) {
         return 0;
     }
     const size_t prev_out_size = out.size();
-    total_in_ += in_count;
+    if (count_input) {
+        total_in_ += in_count;
+    }
     history_.reserve(history_.size() + in_count);
     for (size_t i = 0; i < in_count; ++i) {
-        const float v = std::isfinite(in[i]) ? in[i] : 0.0f;
-        history_.push_back(v);
+        history_.push_back(sanitize_sample(in[i]));
     }
 
-    // Need at least kTapsPerPhase samples in history_ to compute an output sample.
     size_t consumed = 0;
     while (history_.size() - consumed >= kTapsPerPhase) {
         const float* branch = &coeffs_[static_cast<size_t>(phase_) * kTapsPerPhase];
-        // Convolution: sum_{j=0}^{K-1} branch[j] * x[n - j], where newest is at consumed + K - 1.
         double acc = 0.0;
         const float* base = &history_[consumed + kTapsPerPhase - 1u];
         for (uint32_t j = 0; j < kTapsPerPhase; ++j) {
@@ -142,19 +145,25 @@ size_t PolyphaseResampler::process(const float* in, size_t in_count, std::vector
     return out.size() - prev_out_size;
 }
 
+size_t PolyphaseResampler::process(const float* in, size_t in_count, std::vector<float>& out) {
+    if (flushed_) {
+        return 0;
+    }
+    return process_internal(in, in_count, out, true);
+}
+
 size_t PolyphaseResampler::flush(std::vector<float>& out) {
+    if (flushed_) {
+        return 0;
+    }
+    flushed_ = true;
     const uint64_t expected_total = (total_in_ * static_cast<uint64_t>(up_)) / static_cast<uint64_t>(down_);
     if (total_out_ >= expected_total) {
         return 0;
     }
     const size_t prev_size = out.size();
     const std::vector<float> zeros(kTapsPerPhase + 8u, 0.0f);
-    process(zeros.data(), zeros.size(), out);
-    if (out.size() > prev_size + (expected_total - total_out_)) {
-        // Trim any extra samples produced by zero-padding beyond exact rational length.
-    }
-    // Exact length alignment:
-    const size_t target_out = static_cast<size_t>(expected_total);
+    process_internal(zeros.data(), zeros.size(), out, false);
     if (total_out_ > expected_total) {
         const size_t excess = static_cast<size_t>(total_out_ - expected_total);
         if (out.size() >= excess) {
@@ -162,7 +171,6 @@ size_t PolyphaseResampler::flush(std::vector<float>& out) {
         }
         total_out_ = expected_total;
     }
-    (void)target_out;
     return out.size() - prev_size;
 }
 
@@ -171,8 +179,8 @@ void StereoCorrelationStats::accumulate_interleaved(const float* stereo_lr, size
         return;
     }
     for (size_t i = 0; i < num_frames; ++i) {
-        const double l = std::isfinite(stereo_lr[2 * i]) ? static_cast<double>(stereo_lr[2 * i]) : 0.0;
-        const double r = std::isfinite(stereo_lr[2 * i + 1]) ? static_cast<double>(stereo_lr[2 * i + 1]) : 0.0;
+        const double l = static_cast<double>(sanitize_sample(stereo_lr[2 * i]));
+        const double r = static_cast<double>(sanitize_sample(stereo_lr[2 * i + 1]));
         sum_ll += l * l;
         sum_rr += r * r;
         sum_lr += l * r;
@@ -199,19 +207,17 @@ void downmix_stereo_to_mono(const float* stereo_lr,
     }
     if (!stats.use_dominant_channel()) {
         for (size_t i = 0; i < num_frames; ++i) {
-            const float l = std::isfinite(stereo_lr[2 * i]) ? stereo_lr[2 * i] : 0.0f;
-            const float r = std::isfinite(stereo_lr[2 * i + 1]) ? stereo_lr[2 * i + 1] : 0.0f;
+            const float l = sanitize_sample(stereo_lr[2 * i]);
+            const float r = sanitize_sample(stereo_lr[2 * i + 1]);
             mono_out[i] = 0.5f * (l + r);
         }
     } else if (stats.left_dominant()) {
         for (size_t i = 0; i < num_frames; ++i) {
-            const float l = std::isfinite(stereo_lr[2 * i]) ? stereo_lr[2 * i] : 0.0f;
-            mono_out[i] = l;
+            mono_out[i] = sanitize_sample(stereo_lr[2 * i]);
         }
     } else {
         for (size_t i = 0; i < num_frames; ++i) {
-            const float r = std::isfinite(stereo_lr[2 * i + 1]) ? stereo_lr[2 * i + 1] : 0.0f;
-            mono_out[i] = r;
+            mono_out[i] = sanitize_sample(stereo_lr[2 * i + 1]);
         }
     }
 }
@@ -249,19 +255,19 @@ void VocalSubtractor::reset() noexcept {
 }
 
 float VocalSubtractor::estimate_fractional_delay(const float* mix, const float* vocal, size_t len) noexcept {
-    // 8192-pt FFT linear cross-correlation of first <= 4096 samples (zero-padded to 8192).
     const size_t n = std::min<size_t>(len, 4096u);
     std::fill(mr_.begin(), mr_.end(), 0.0f);
     std::fill(mi_.begin(), mi_.end(), 0.0f);
     std::fill(vr_.begin(), vr_.end(), 0.0f);
     std::fill(vi_.begin(), vi_.end(), 0.0f);
-    std::memcpy(mr_.data(), mix, n * sizeof(float));
-    std::memcpy(vr_.data(), vocal, n * sizeof(float));
+    for (size_t i = 0; i < n; ++i) {
+        mr_[i] = sanitize_sample(mix[i]);
+        vr_[i] = sanitize_sample(vocal[i]);
+    }
 
     fft_8192_.forward_complex(mr_.data(), mi_.data());
     fft_8192_.forward_complex(vr_.data(), vi_.data());
 
-    // R_mv(lag) = IFFT(M * conj(V)) -> peak at lag d where mix[n] ~= vocal[n - d]
     for (size_t k = 0; k < 8192u; ++k) {
         const float a = mr_[k], b = mi_[k];
         const float c = vr_[k], d = vi_[k];
@@ -295,7 +301,8 @@ float VocalSubtractor::estimate_fractional_delay(const float* mix, const float* 
             delta = std::clamp(0.5 * (y_l - y_r) / denom, -0.5, 0.5);
         }
     }
-    return static_cast<float>(static_cast<double>(best_lag) + delta);
+    const float result = static_cast<float>(static_cast<double>(best_lag) + delta);
+    return std::isfinite(result) ? result : 0.0f;
 }
 
 void VocalSubtractor::process_full(const float* mix,
@@ -309,16 +316,16 @@ void VocalSubtractor::process_full(const float* mix,
     reset();
 
     std::vector<float> prev_tail(kOlaSamples, 0.0f);
+    std::vector<float> cur(kChunkSamples + kOlaSamples, 0.0f);
     bool has_prev = false;
 
     for (size_t start = 0; start < total_samples; start += kChunkSamples) {
         const size_t chunk_len = std::min(kChunkSamples, total_samples - start);
         const size_t ext_len = std::min(chunk_len + kOlaSamples, total_samples - start);
 
-        // Compute vocal RMS in chunk
         double v_energy = 0.0;
         for (size_t i = 0; i < chunk_len; ++i) {
-            const double v = static_cast<double>(vocal[start + i]);
+            const double v = static_cast<double>(sanitize_sample(vocal[start + i]));
             v_energy += v * v;
         }
         const double v_rms_db = 20.0 * std::log10(std::max(std::sqrt(v_energy / static_cast<double>(chunk_len)), 1e-6));
@@ -330,27 +337,31 @@ void VocalSubtractor::process_full(const float* mix,
             double dot_mv = 0.0;
             double dot_vv = 0.0;
             for (size_t i = 0; i < chunk_len; ++i) {
+                const double ms = static_cast<double>(sanitize_sample(mix[start + i]));
                 const double vs = static_cast<double>(lagrange3(vocal, total_samples, static_cast<double>(start + i) - d_hat));
-                dot_mv += static_cast<double>(mix[start + i]) * vs;
+                dot_mv += ms * vs;
                 dot_vv += vs * vs;
             }
-            const float raw_alpha = static_cast<float>(std::clamp(dot_mv / std::max(dot_vv, 1e-12), 0.5, 1.2));
+            const double ratio = dot_mv / std::max(dot_vv, 1e-12);
+            const float raw_alpha = std::isfinite(ratio)
+                ? static_cast<float>(std::clamp(ratio, 0.5, 1.2))
+                : 1.0f;
             if (!ema_initialized_) {
                 ema_alpha_ = raw_alpha;
                 ema_initialized_ = true;
             } else {
-                ema_alpha_ = 0.35f * raw_alpha + 0.65f * ema_alpha_;
+                const float updated = 0.35f * raw_alpha + 0.65f * ema_alpha_;
+                ema_alpha_ = std::isfinite(updated) ? updated : 1.0f;
             }
             alpha = ema_alpha_;
         }
 
-        // Compute subtracted chunk + next OLA tail
-        std::vector<float> cur(ext_len, 0.0f);
         for (size_t i = 0; i < ext_len; ++i) {
+            const float ms = sanitize_sample(mix[start + i]);
             const float vs = (alpha > 0.0f)
                                  ? lagrange3(vocal, total_samples, static_cast<double>(start + i) - d_hat)
                                  : 0.0f;
-            cur[i] = mix[start + i] - alpha * vs;
+            cur[i] = ms - alpha * vs;
         }
 
         const size_t blend_len = has_prev ? std::min(kOlaSamples, chunk_len) : 0u;
