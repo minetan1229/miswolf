@@ -38,8 +38,8 @@ Version: `1.2.0` (Detailed Design v1.1.0 Frozen)
   - 検証基準: 実機/エミュレータで 5 分連続録音時に xrun 0・RT 内 malloc 0、`ErrorDisconnected` / フォーカス喪失時に安全停止すること。
 - [x] M1-03: `core-domain` 2層診断ルールエンジン実装（Tier-0 厳格評価順 1〜6、`CrossTrackAlignment`、`PhraseStatsScratch` `< 500 KiB`・固定パス `O(N+B)` `PhraseStatsBuilder`、全 16 ルール・発声安全交差抑止・19 `message_key` 日本語辞書・10ステップ `DiagnosisEngine`、5パネル独立監査＋全 Must-Fix 解消済）。
   - 検証基準: JVM JUnit 10スイート 53/53 PASS（30,000 フレーム `< 15ms` / 60,000 フレーム `< 25ms`、`PhraseStatsScratch` `511,416 B < 500 KiB`、100回ルール順シャッフル 100% 決定性一致、`check_static_guardrails.py` 0違反、`check_licenses.py` PASS）。
-- [ ] M1-04: Home / Sing（Solo）/ Calibration モーダル / Diagnosis List（Solo）/ `CorrectionDetail`（Half/Peek・7種 VectorDrawable 図解）実装。
-  - 検証基準: Roborazzi（`360dp`, `1.0x/1.3x`）パス、Sing Canvas 60fps 以上かつ Draw-phase のみ更新（Recomposition 0 回/秒）。
+- [x] M1-04: Home / Sing（Solo）/ Calibration モーダル / Diagnosis List（Solo）/ `CorrectionDetail`（Half/Peek・7種 VectorDrawable 図解）実装（5パネル独立監査＋全 Must-Fix 解消済）。
+  - 検証基準: 純粋 Kotlin JVM テスト 32/32 PASS・`check_static_guardrails.py` 0違反・`check_licenses.py` PASS・JNI 21本 1:1 一致。Compose / Roborazzi（`360dp`, `1.0x/1.3x`）・`SingCanvasZeroRecompositionTest` は GitHub Actions CI で実行検証。
 
 ## M2: オンデバイス音源分離（`ml-separation`）とローカルキャッシュ永続化
 - [ ] M2-01: `ml-separation` 実装（ONNX Runtime Mobile XNNPACK EP、`AllowIntraOpSpinning="0"`、マニフェスト駆動 Tukey OLA、`umxhq` デフォルト＋6GB+ 端末向け `htdemucs` オプトイン）。

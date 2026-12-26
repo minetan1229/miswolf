@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp"
+    android:height="180dp"
+    android:viewportWidth="320"
+    android:viewportHeight="180">
+    <!-- Background: stage-bg (#101820) -->
+    <path
+        android:fillColor="#101820"
+        android:pathData="M0,0H320V180H0Z" />
+    <!-- Beat grid vertical lines -->
+    <path
+        android:strokeColor="#6E8FAE"
+        android:strokeWidth="2"
+        android:pathData="M56,28V152 M128,28V152 M200,28V152 M272,28V152" />
+    <!-- Row baselines: top = inconsistent, bottom = pocket -->
+    <path
+        android:strokeColor="#2B3E52"
+        android:strokeWidth="2"
+        android:pathData="M28,62H292 M28,122H292" />
+    <!-- Inconsistent hits (coral red offset dots & error bars) -->
+    <path
+        android:fillColor="#F87171"
+        android:pathData="M42,62 m-7,0 a7,7 0,1 0,14 0 a7,7 0,1 0,-14 0" />
+    <path
+        android:fillColor="#F87171"
+        android:pathData="M148,62 m-7,0 a7,7 0,1 0,14 0 a7,7 0,1 0,-14 0" />
+    <path
+        android:fillColor="#F87171"
+        android:pathData="M180,62 m-7,0 a7,7 0,1 0,14 0 a7,7 0,1 0,-14 0" />
+    <path
+        android:fillColor="#F87171"
+        android:pathData="M288,62 m-7,0 a7,7 0,1 0,14 0 a7,7 0,1 0,-14 0" />
+    <!-- Error offset connectors -->
+    <path
+        android:strokeColor="#F87171"
+        android:strokeWidth="2"
+        android:pathData="M42,62H56 M128,62H148 M180,62H200 M272,62H288" />
+    <!-- Consistent pocket offset guides (consistent +12px laid-back pocket) -->
+    <path
+        android:fillColor="#FBBF24"
+        android:fillAlpha="0.28"
+        android:pathData="M56,108H74V136H56Z M128,108H146V136H128Z M200,108H218V136H200Z M272,108H290V136H272Z" />
+    <!-- Consistent pocket hit dots (karaoke-hit gold) -->
+    <path
+        android:fillColor="#FBBF24"
+        android:pathData="M68,122 m-7,0 a7,7 0,1 0,14 0 a7,7 0,1 0,-14 0" />
+    <path
+        android:fillColor="#FBBF24"
+        android:pathData="M140,122 m-7,0 a7,7 0,1 0,14 0 a7,7 0,1 0,-14 0" />
+    <path
+        android:fillColor="#FBBF24"
+        android:pathData="M212,122 m-7,0 a7,7 0,1 0,14 0 a7,7 0,1 0,-14 0" />
+    <path
+        android:fillColor="#FBBF24"
+        android:pathData="M284,122 m-7,0 a7,7 0,1 0,14 0 a7,7 0,1 0,-14 0" />
+</vector>

@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp"
+    android:height="180dp"
+    android:viewportWidth="320"
+    android:viewportHeight="180">
+    <!-- Background: stage-bg (#101820) -->
+    <path
+        android:fillColor="#101820"
+        android:pathData="M0,0H320V180H0Z" />
+    <!-- Subtle pitch grid lines -->
+    <path
+        android:strokeColor="#2B3E52"
+        android:strokeWidth="1"
+        android:pathData="M24,52H296 M24,90H296 M24,128H296" />
+    <!-- 100ms landing window highlight zone -->
+    <path
+        android:fillColor="#2B3E52"
+        android:fillAlpha="0.45"
+        android:pathData="M78,34H142V146H78Z" />
+    <path
+        android:strokeColor="#6E8FAE"
+        android:strokeWidth="1.5"
+        android:pathData="M78,34V146 M142,34V146" />
+    <!-- Target guide bar -->
+    <path
+        android:fillColor="#2B3E52"
+        android:strokeColor="#6E8FAE"
+        android:strokeWidth="2"
+        android:pathData="M78,76 H286 A14,14 0 0,1 286,104 H78 A14,14 0 0,1 78,76 Z" />
+    <!-- Matched karaoke-hit fill after stabilization -->
+    <path
+        android:fillColor="#FBBF24"
+        android:pathData="M142,78 H282 A12,12 0 0,1 282,102 H142 Z" />
+    <!-- Unstable off-pitch landing trace (coral red dashed segments) -->
+    <path
+        android:strokeColor="#F87171"
+        android:strokeWidth="3"
+        android:strokeLineCap="round"
+        android:pathData="M34,132 L54,116 M64,106 L80,62 M88,52 L106,120 M116,122 L134,92" />
+    <!-- Direction markers (CVD dual-encoding triangles) -->
+    <path
+        android:fillColor="#F87171"
+        android:pathData="M82,42 L88,52 L76,52 Z" />
+    <path
+        android:fillColor="#F87171"
+        android:pathData="M108,136 L102,126 L114,126 Z" />
+    <!-- Stable direct landing voice line (white) -->
+    <path
+        android:strokeColor="#101820"
+        android:strokeWidth="6"
+        android:strokeLineCap="round"
+        android:pathData="M142,90 L282,90" />
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="3"
+        android:strokeLineCap="round"
+        android:pathData="M142,90 L282,90" />
+    <!-- Landing anchor dot -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M142,90 m-5,0 a5,5 0,1 0,10 0 a5,5 0,1 0,-10 0" />
+</vector>

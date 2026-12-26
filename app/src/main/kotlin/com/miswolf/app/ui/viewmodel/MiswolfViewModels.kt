@@ -1,0 +1,1053 @@
+package com.miswolf.app.ui.viewmodel
+
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.navigation.toRoute
+import com.miswolf.app.diagnostics.DiagnosticRingLogger
+import com.miswolf.app.diagnostics.MessageKeyResolver
+import com.miswolf.app.nativebridge.AudioEngineGateway
+import com.miswolf.app.nativebridge.MwStatus
+import com.miswolf.app.nativebridge.NativeAudioEngineGateway
+import com.miswolf.app.ui.canvas.SingCanvasFrameState
+import com.miswolf.app.ui.navigation.AbLoopClamp
+import com.miswolf.app.ui.navigation.DiagnosisRoute
+import com.miswolf.app.ui.navigation.SingMode
+import com.miswolf.app.ui.navigation.SingRoute
+import com.miswolf.app.ui.state.ActiveTakeLeaseRegistry
+import com.miswolf.app.ui.state.CalibrationPhase
+import com.miswolf.app.ui.state.CalibrationPhaseStatus
+import com.miswolf.app.ui.state.CalibrationUiEvent
+import com.miswolf.app.ui.state.CalibrationUiState
+import com.miswolf.app.ui.state.CompareMixPreset
+import com.miswolf.app.ui.state.DiagnosisTab
+import com.miswolf.app.ui.state.DiagnosisUiEvent
+import com.miswolf.app.ui.state.DiagnosisUiState
+import com.miswolf.app.ui.state.HomeUiEvent
+import com.miswolf.app.ui.state.HomeUiState
+import com.miswolf.app.ui.state.LeaseToken
+import com.miswolf.app.ui.state.SingUiEvent
+import com.miswolf.app.ui.state.SingUiState
+import com.miswolf.app.ui.state.SongListItem
+import com.miswolf.app.ui.state.ThermalLevel
+import com.miswolf.app.ui.state.UiEffect
+import com.miswolf.domain.contracts.DiagnosisSummaryDto
+import com.miswolf.domain.contracts.FindingCategory
+import com.miswolf.domain.contracts.FindingDto
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+/**
+ * Shared process-local [ActiveTakeLeaseRegistry] used as the default ViewModel dependency.
+ */
+object MiswolfLeaseRegistryHolder {
+    val shared: ActiveTakeLeaseRegistry = ActiveTakeLeaseRegistry()
+}
+
+private const val EVENT_POLL_INTERVAL_MS: Long = 75L
+private const val SAMPLE_RATE_HZ: Int = 48_000
+private const val FRAMES_PER_MS: Long = 48L
+private const val STEP_BACK_MS: Long = 5_000L
+private const val MIN_LATENCY_OFFSET_SAMPLES: Long = -48_000L
+private const val MAX_LATENCY_OFFSET_SAMPLES: Long = 48_000L
+private const val DEFAULT_TOTAL_DURATION_MS: Long = 60_000L
+
+private fun formatOctaveShift(shift: Int): String = when {
+    shift > 0 -> "+$shift"
+    else -> shift.toString()
+}
+
+// -----------------------------------------------------------------------------
+// HomeViewModel
+// -----------------------------------------------------------------------------
+
+class HomeViewModel(
+    private val savedStateHandle: SavedStateHandle,
+) : ViewModel() {
+    private val _uiState = MutableStateFlow(HomeUiState())
+    val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
+
+    private val _effects = Channel<UiEffect>(Channel.BUFFERED)
+    val effects: Flow<UiEffect> = _effects.receiveAsFlow()
+
+    fun refreshMetrics(
+        lastTakeSummary: DiagnosisSummaryDto? = null,
+        quickSingSongs: List<SongListItem>? = null,
+        needsCalibration: Boolean? = null,
+    ) {
+        _uiState.update { current ->
+            current.copy(
+                lastTakeSummary = lastTakeSummary ?: current.lastTakeSummary,
+                quickSingSongs = quickSingSongs ?: current.quickSingSongs,
+                needsCalibration = needsCalibration ?: current.needsCalibration,
+            )
+        }
+        savedStateHandle[KEY_LAST_REFRESH_TS] = System.currentTimeMillis()
+    }
+
+    fun onEvent(event: HomeUiEvent) {
+        when (event) {
+            HomeUiEvent.ClickQuickStartSolo -> {
+                _effects.trySend(UiEffect.NavigateTo(SingRoute(mode = SingMode.SOLO)))
+            }
+
+            is HomeUiEvent.ClickSong -> {
+                _effects.trySend(
+                    UiEffect.NavigateTo(
+                        SingRoute(mode = SingMode.KARAOKE, songId = event.songId),
+                    ),
+                )
+            }
+
+            is HomeUiEvent.ClickLastTake -> {
+                _effects.trySend(
+                    UiEffect.NavigateTo(
+                        DiagnosisRoute(
+                            takeId = event.takeId,
+                            mode = event.mode,
+                            songId = event.songId,
+                        ),
+                    ),
+                )
+            }
+
+            HomeUiEvent.ClickOpenSettings -> {
+                DiagnosticRingLogger.shared.info(TAG, "Open settings requested")
+            }
+
+            HomeUiEvent.ClickOpenCalibration -> {
+                DiagnosticRingLogger.shared.info(TAG, "Open calibration requested")
+            }
+
+            is HomeUiEvent.MiniBarAction -> {
+                DiagnosticRingLogger.shared.info(TAG, "MiniBar action: ${event.action}")
+            }
+        }
+    }
+
+    companion object {
+        private const val TAG = "HomeViewModel"
+        private const val KEY_LAST_REFRESH_TS = "home_last_refresh_ts"
+    }
+}
+
+// -----------------------------------------------------------------------------
+// SingViewModel
+// -----------------------------------------------------------------------------
+
+class SingViewModel(
+    private val savedStateHandle: SavedStateHandle,
+    private val gateway: AudioEngineGateway = NativeAudioEngineGateway(),
+    private val leaseRegistry: ActiveTakeLeaseRegistry = MiswolfLeaseRegistryHolder.shared,
+    private val logger: DiagnosticRingLogger = DiagnosticRingLogger.shared,
+) : ViewModel() {
+    constructor(savedStateHandle: SavedStateHandle) : this(
+        savedStateHandle = savedStateHandle,
+        gateway = NativeAudioEngineGateway(),
+        leaseRegistry = MiswolfLeaseRegistryHolder.shared,
+        logger = DiagnosticRingLogger.shared,
+    )
+
+    /**
+     * High-frequency zero-allocation frame holder kept strictly outside `StateFlow`.
+     */
+    val frameState: SingCanvasFrameState = SingCanvasFrameState()
+
+    private val resolver = MessageKeyResolver(logger)
+    private val pollEventBuffer = IntArray(2)
+    private val finalizeCounts = LongArray(4)
+    private val finalizeRatios = FloatArray(6)
+
+    private var engineHandle: Long = 0L
+    private val activeLease = AtomicReference<LeaseToken?>(null)
+    private var eventPollJob: Job? = null
+    private var currentMediaFrame: Long = 0L
+    private var lastEmittedErrorCode: Int = 0
+    private var isUiStarted: Boolean = true
+
+    private val route: SingRoute? = runCatching { savedStateHandle.toRoute<SingRoute>() }.getOrNull()
+    private val initialMode: SingMode = route?.mode ?: readSavedMode()
+    private val initialSongId: String? = route?.songId ?: savedStateHandle.get<String>(KEY_SONG_ID)
+    private val initialFocusRuleId: String? = route?.focusRuleId ?: savedStateHandle.get<String>(KEY_FOCUS_RULE_ID)
+    private val initialLoopStartMs: Long? = route?.loopStartMs ?: savedStateHandle.get<Long>(KEY_LOOP_START_MS)
+    private val initialLoopEndMs: Long? = route?.loopEndMs ?: savedStateHandle.get<Long>(KEY_LOOP_END_MS)
+    private val initialLoopRange: Pair<Long, Long>? =
+        if (initialLoopStartMs != null && initialLoopEndMs != null && initialLoopEndMs > initialLoopStartMs) {
+            initialLoopStartMs to initialLoopEndMs
+        } else {
+            null
+        }
+    private val initialOctaveShift: Int =
+        (route?.octaveShift ?: savedStateHandle.get<Int>(KEY_OCTAVE_SHIFT) ?: 0).coerceIn(-2, 2)
+    private var activeTakeId: String =
+        savedStateHandle.get<String>(KEY_ACTIVE_TAKE_ID) ?: generateTakeId()
+
+    private val _uiState = MutableStateFlow(
+        SingUiState(
+            mode = initialMode,
+            songTitle = savedStateHandle.get<String>(KEY_SONG_TITLE),
+            showNuanceMarkers = savedStateHandle.get<Boolean>(KEY_SHOW_NUANCE) ?: true,
+            octaveShift = initialOctaveShift,
+            octaveShiftLabel = formatOctaveShift(initialOctaveShift),
+            currentPageIndex = savedStateHandle.get<Int>(KEY_CURRENT_PAGE_INDEX) ?: 0,
+            abLoopRangeMs = initialLoopRange,
+            focusBannerRuleId = initialFocusRuleId,
+        ),
+    )
+    val uiState: StateFlow<SingUiState> = _uiState.asStateFlow()
+
+    private val _effects = Channel<UiEffect>(Channel.BUFFERED)
+    val effects: Flow<UiEffect> = _effects.receiveAsFlow()
+
+    init {
+        if (initialMode == SingMode.KARAOKE && !initialSongId.isNullOrBlank()) {
+            acquireLease()
+        }
+    }
+
+    fun setUiStarted(started: Boolean) {
+        isUiStarted = started
+        if (started) {
+            if (_uiState.value.isRecording && engineHandle != 0L) {
+                startEventPolling()
+            }
+        } else {
+            stopEventPolling()
+        }
+    }
+
+    fun pollRealtimeFrame() {
+        if (engineHandle == 0L || !_uiState.value.isRecording) return
+        val rc = gateway.pollRealtimeFrame(engineHandle, frameState.jniMediaFrame, frameState.jniPitch)
+        if (rc != MwStatus.OK) return
+        val mediaFramePos = frameState.jniMediaFrame[0]
+        val dspFrameSeq = frameState.jniMediaFrame[1]
+        val smoothedF0Midi = frameState.jniPitch[0]
+        val voiced = frameState.jniPitch[1] > 0.5f
+        val clipping = frameState.jniPitch[5] > 0.5f
+        val discontinuity = frameState.jniPitch[6] > 0.5f
+        currentMediaFrame = mediaFramePos
+        frameState.ingestRealtimeFrame(
+            mediaFramePos = mediaFramePos,
+            dspFrameSeq = dspFrameSeq,
+            smoothedF0Midi = smoothedF0Midi,
+            voiced = voiced,
+            latencyOffsetSamples = 0L,
+            guideMidi = Float.NaN,
+            octaveShift = _uiState.value.octaveShift,
+            clipping = clipping,
+            discontinuity = discontinuity,
+        )
+    }
+
+    fun updateThermalLevel(level: ThermalLevel) {
+        _uiState.update { it.copy(thermalWarning = level) }
+    }
+
+    fun seekToMs(positionMs: Long) {
+        val clampedMs = positionMs.coerceAtLeast(0L)
+        currentMediaFrame = clampedMs * FRAMES_PER_MS
+        if (engineHandle != 0L) {
+            val status = gateway.seekMediaFrame(engineHandle, currentMediaFrame)
+            if (status != MwStatus.OK) {
+                emitEngineError(status)
+            }
+        }
+    }
+
+    fun onEvent(event: SingUiEvent) {
+        when (event) {
+            SingUiEvent.ToggleRecording -> {
+                if (_uiState.value.isRecording) {
+                    stopRecordingAndNavigate()
+                } else {
+                    startRecording()
+                }
+            }
+
+            SingUiEvent.ClickStepBack -> {
+                val currentMs = currentMediaFrame / FRAMES_PER_MS
+                seekToMs((currentMs - STEP_BACK_MS).coerceAtLeast(0L))
+            }
+
+            SingUiEvent.ToggleAbLoop -> {
+                val nextRange = if (_uiState.value.abLoopRangeMs != null) {
+                    null
+                } else {
+                    val startMs = (currentMediaFrame / FRAMES_PER_MS).coerceAtLeast(0L)
+                    startMs to (startMs + STEP_BACK_MS)
+                }
+                persistLoopRange(nextRange)
+                _uiState.update { it.copy(abLoopRangeMs = nextRange) }
+            }
+
+            SingUiEvent.ClearAbLoop -> {
+                persistLoopRange(null)
+                _uiState.update { it.copy(abLoopRangeMs = null) }
+            }
+
+            SingUiEvent.ToggleNuanceMarkers -> {
+                val next = !_uiState.value.showNuanceMarkers
+                savedStateHandle[KEY_SHOW_NUANCE] = next
+                _uiState.update { it.copy(showNuanceMarkers = next) }
+            }
+
+            SingUiEvent.CycleOctaveShift -> {
+                val next = if (_uiState.value.octaveShift >= 2) -2 else _uiState.value.octaveShift + 1
+                savedStateHandle[KEY_OCTAVE_SHIFT] = next
+                _uiState.update {
+                    it.copy(
+                        octaveShift = next,
+                        octaveShiftLabel = formatOctaveShift(next),
+                    )
+                }
+            }
+
+            is SingUiEvent.SelectPage -> {
+                val total = _uiState.value.totalPages
+                val clamped = if (total > 0) event.index.coerceIn(0, total - 1) else event.index.coerceAtLeast(0)
+                savedStateHandle[KEY_CURRENT_PAGE_INDEX] = clamped
+                _uiState.update { it.copy(currentPageIndex = clamped) }
+            }
+
+            SingUiEvent.ClickBack -> {
+                if (_uiState.value.isRecording) {
+                    _effects.trySend(UiEffect.ShowDiscardRecordingDialog)
+                } else {
+                    stopEventPolling()
+                    releaseLeaseSynchronously()
+                    _effects.trySend(UiEffect.NavigateBack)
+                }
+            }
+
+            SingUiEvent.ConfirmDiscardOnBack -> {
+                stopEventPolling()
+                if (_uiState.value.isRecording && engineHandle != 0L) {
+                    gateway.stopAndFinalize(engineHandle, finalizeCounts, finalizeRatios)
+                }
+                releaseLeaseSynchronously()
+                _uiState.update { it.copy(isRecording = false) }
+                _effects.trySend(UiEffect.NavigateBack)
+            }
+
+            SingUiEvent.DismissBtMicWarning -> {
+                _uiState.update { it.copy(btMicWarning = false) }
+            }
+
+            SingUiEvent.DismissAudioError -> {
+                _uiState.update { it.copy(audioError = null) }
+            }
+        }
+    }
+
+    private fun startRecording() {
+        frameState.reset()
+        activeTakeId = generateTakeId()
+        savedStateHandle[KEY_ACTIVE_TAKE_ID] = activeTakeId
+        acquireLease()
+
+        if (engineHandle == 0L) {
+            engineHandle = gateway.create(SAMPLE_RATE_HZ)
+        }
+
+        val startFrame = (_uiState.value.abLoopRangeMs?.first ?: 0L) * FRAMES_PER_MS
+        val status = if (engineHandle != 0L) {
+            when (_uiState.value.mode) {
+                SingMode.SOLO -> gateway.startSolo(engineHandle, "take_$activeTakeId.pcm")
+                SingMode.KARAOKE -> gateway.startKaraoke(
+                    handle = engineHandle,
+                    instPcmPath = "song_${initialSongId.orEmpty()}_inst.pcm",
+                    refVocalPcmPath = "song_${initialSongId.orEmpty()}_vocal.pcm",
+                    outUserPcmPath = "take_$activeTakeId.pcm",
+                    startMediaFrame = startFrame,
+                )
+            }
+        } else {
+            MwStatus.ERR_AUDIO_OPEN
+        }
+
+        if (status != MwStatus.OK) {
+            releaseLeaseSynchronously()
+            emitEngineError(status)
+            return
+        }
+
+        currentMediaFrame = startFrame
+        lastEmittedErrorCode = 0
+        _uiState.update { it.copy(isRecording = true, audioError = null) }
+        if (isUiStarted) {
+            startEventPolling()
+        }
+    }
+
+    private fun stopRecordingAndNavigate() {
+        stopEventPolling()
+        val status = if (engineHandle != 0L) {
+            gateway.stopAndFinalize(engineHandle, finalizeCounts, finalizeRatios)
+        } else {
+            MwStatus.OK
+        }
+        releaseLeaseSynchronously()
+        _uiState.update { it.copy(isRecording = false) }
+
+        if (status != MwStatus.OK) {
+            emitEngineError(status)
+            return
+        }
+
+        _effects.trySend(
+            UiEffect.NavigateTo(
+                DiagnosisRoute(
+                    takeId = activeTakeId,
+                    mode = _uiState.value.mode,
+                    songId = initialSongId,
+                ),
+            ),
+        )
+    }
+
+    private fun startEventPolling() {
+        stopEventPolling()
+        eventPollJob = viewModelScope.launch {
+            while (isActive) {
+                if (engineHandle != 0L) {
+                    val rc = gateway.pollEngineEvent(engineHandle, pollEventBuffer)
+                    when {
+                        rc == 1 -> {
+                            val ev = pollEventBuffer[0]
+                            pollEventBuffer[0] = 0
+                            if (ev != 0 && ev != lastEmittedErrorCode) {
+                                lastEmittedErrorCode = ev
+                                emitEngineError(ev)
+                            }
+                        }
+                        rc < 0 -> {
+                            if (rc != lastEmittedErrorCode) {
+                                lastEmittedErrorCode = rc
+                                emitEngineError(rc)
+                            }
+                        }
+                    }
+                }
+                delay(EVENT_POLL_INTERVAL_MS)
+            }
+        }
+    }
+
+    private fun stopEventPolling() {
+        eventPollJob?.cancel()
+        eventPollJob = null
+    }
+
+    private fun emitEngineError(statusCode: Int) {
+        val hint = resolver.recoveryHintForStatus(statusCode)
+        logger.warn(TAG, "Audio engine error $statusCode: $hint")
+        _uiState.update { it.copy(audioError = statusCode) }
+        _effects.trySend(UiEffect.ShowSnackbar(hint))
+    }
+
+    private fun acquireLease() {
+        val newLease = leaseRegistry.acquire(songId = initialSongId, takeId = activeTakeId)
+        activeLease.getAndSet(newLease)?.close()
+    }
+
+    private fun releaseLeaseSynchronously() {
+        activeLease.getAndSet(null)?.close()
+    }
+
+    private fun persistLoopRange(range: Pair<Long, Long>?) {
+        savedStateHandle[KEY_LOOP_START_MS] = range?.first
+        savedStateHandle[KEY_LOOP_END_MS] = range?.second
+    }
+
+    private fun readSavedMode(): SingMode {
+        val raw = savedStateHandle.get<String>(KEY_MODE) ?: return SingMode.SOLO
+        return runCatching { SingMode.valueOf(raw) }.getOrDefault(SingMode.SOLO)
+    }
+
+    private fun generateTakeId(): String = UUID.randomUUID().toString()
+
+    override fun onCleared() {
+        stopEventPolling()
+        releaseLeaseSynchronously()
+        if (engineHandle != 0L) {
+            gateway.destroy(engineHandle)
+            engineHandle = 0L
+        }
+        super.onCleared()
+    }
+
+    companion object {
+        private const val TAG = "SingViewModel"
+        const val KEY_MODE = "mode"
+        const val KEY_SONG_ID = "songId"
+        const val KEY_SONG_TITLE = "songTitle"
+        const val KEY_FOCUS_RULE_ID = "focusRuleId"
+        const val KEY_LOOP_START_MS = "loopStartMs"
+        const val KEY_LOOP_END_MS = "loopEndMs"
+        const val KEY_OCTAVE_SHIFT = "octaveShift"
+        const val KEY_SHOW_NUANCE = "showNuanceMarkers"
+        const val KEY_CURRENT_PAGE_INDEX = "currentPageIndex"
+        const val KEY_ACTIVE_TAKE_ID = "activeTakeId"
+    }
+}
+
+// -----------------------------------------------------------------------------
+// DiagnosisViewModel
+// -----------------------------------------------------------------------------
+
+class DiagnosisViewModel(
+    private val savedStateHandle: SavedStateHandle,
+    private val gateway: AudioEngineGateway = NativeAudioEngineGateway(),
+    private val leaseRegistry: ActiveTakeLeaseRegistry = MiswolfLeaseRegistryHolder.shared,
+    private val logger: DiagnosticRingLogger = DiagnosticRingLogger.shared,
+) : ViewModel() {
+    constructor(savedStateHandle: SavedStateHandle) : this(
+        savedStateHandle = savedStateHandle,
+        gateway = NativeAudioEngineGateway(),
+        leaseRegistry = MiswolfLeaseRegistryHolder.shared,
+        logger = DiagnosticRingLogger.shared,
+    )
+
+    private val resolver = MessageKeyResolver(logger)
+    private val pollEventBuffer = IntArray(2)
+    private val stopCounts = LongArray(4)
+    private val stopRatios = FloatArray(6)
+
+    private val route: DiagnosisRoute? = runCatching { savedStateHandle.toRoute<DiagnosisRoute>() }.getOrNull()
+    private val takeId: String = route?.takeId ?: savedStateHandle.get<String>(KEY_TAKE_ID).orEmpty()
+    private val mode: SingMode = route?.mode ?: readSavedMode()
+    private val songId: String? = route?.songId ?: savedStateHandle.get<String>(KEY_SONG_ID)
+
+    private var engineHandle: Long = 0L
+    private val activeLease = AtomicReference<LeaseToken?>(null)
+    private var eventPollJob: Job? = null
+    private var totalDurationMs: Long = DEFAULT_TOTAL_DURATION_MS
+    private var isAbLoopPlaying: Boolean = false
+    private var lastEmittedErrorCode: Int = 0
+    private var isUiStarted: Boolean = true
+
+    private val _uiState = MutableStateFlow<DiagnosisUiState>(
+        DiagnosisUiState.LoadingSkeleton(takeId = takeId, mode = mode),
+    )
+    val uiState: StateFlow<DiagnosisUiState> = _uiState.asStateFlow()
+
+    private val _effects = Channel<UiEffect>(Channel.BUFFERED)
+    val effects: Flow<UiEffect> = _effects.receiveAsFlow()
+
+    init {
+        acquireLease()
+    }
+
+    fun setUiStarted(started: Boolean) {
+        isUiStarted = started
+        if (started) {
+            val current = _uiState.value
+            if (current is DiagnosisUiState.Ready && current.isPlaying && engineHandle != 0L) {
+                startEventPolling()
+            }
+        } else {
+            stopEventPolling()
+        }
+    }
+
+    fun setReadySummary(
+        summary: DiagnosisSummaryDto,
+        totalDurationMs: Long = DEFAULT_TOTAL_DURATION_MS,
+        hasUserPcm: Boolean = true,
+        hasSongAudio: Boolean = summary.songId != null,
+    ) {
+        this.totalDurationMs = totalDurationMs.coerceAtLeast(1L)
+        val savedTab = savedStateHandle.get<String>(KEY_SELECTED_TAB)
+            ?.let { runCatching { DiagnosisTab.valueOf(it) }.getOrNull() }
+            ?: DiagnosisTab.COMPARE
+        val savedPreset = savedStateHandle.get<String>(KEY_MIX_PRESET)
+            ?.let { runCatching { CompareMixPreset.valueOf(it) }.getOrNull() }
+            ?: CompareMixPreset.BALANCED
+        val savedLrSplit = savedStateHandle.get<Boolean>(KEY_LR_SPLIT) ?: false
+        val savedExpanded = savedStateHandle.get<ArrayList<String>>(KEY_EXPANDED_SECTIONS)
+            ?.mapNotNull { runCatching { FindingCategory.valueOf(it) }.getOrNull() }
+            ?.toSet()
+            ?: emptySet()
+
+        _uiState.value = DiagnosisUiState.Ready(
+            summary = summary,
+            tier0Warnings = summary.tier0Warnings,
+            selectedTab = savedTab,
+            mixPreset = savedPreset,
+            lrSplit = savedLrSplit,
+            isPlaying = false,
+            expandedSections = savedExpanded,
+            activeDetailFinding = null,
+            hasUserPcm = hasUserPcm,
+            hasSongAudio = hasSongAudio,
+        )
+    }
+
+    fun onEvent(event: DiagnosisUiEvent) {
+        when (event) {
+            is DiagnosisUiEvent.SelectTab -> {
+                savedStateHandle[KEY_SELECTED_TAB] = event.tab.name
+                updateReady { it.copy(selectedTab = event.tab) }
+            }
+
+            is DiagnosisUiEvent.SelectMixPreset -> {
+                val ready = _uiState.value as? DiagnosisUiState.Ready ?: return
+                savedStateHandle[KEY_MIX_PRESET] = event.preset.name
+                updateReady { it.copy(mixPreset = event.preset) }
+                applyCompareMix(event.preset, ready.lrSplit)
+            }
+
+            DiagnosisUiEvent.ToggleLrSplit -> {
+                val ready = _uiState.value as? DiagnosisUiState.Ready ?: return
+                val nextSplit = !ready.lrSplit
+                savedStateHandle[KEY_LR_SPLIT] = nextSplit
+                updateReady { it.copy(lrSplit = nextSplit) }
+                applyCompareMix(ready.mixPreset, nextSplit)
+            }
+
+            DiagnosisUiEvent.TogglePlayPause -> {
+                val ready = _uiState.value as? DiagnosisUiState.Ready ?: return
+                val nextPlaying = !ready.isPlaying
+                if (nextPlaying) {
+                    lastEmittedErrorCode = 0
+                    val started = startComparePlayback(0L)
+                    if (started) {
+                        if (isUiStarted) {
+                            startEventPolling()
+                        }
+                        updateReady { it.copy(isPlaying = true) }
+                    } else {
+                        updateReady { it.copy(isPlaying = false) }
+                    }
+                } else {
+                    stopPlaybackIfActive()
+                    updateReady { it.copy(isPlaying = false) }
+                }
+            }
+
+            is DiagnosisUiEvent.SeekTo -> {
+                val frame = event.ms.coerceAtLeast(0L) * FRAMES_PER_MS
+                if (engineHandle != 0L) {
+                    val status = gateway.seekMediaFrame(engineHandle, frame)
+                    if (status != MwStatus.OK) {
+                        emitError(status)
+                    }
+                }
+            }
+
+            is DiagnosisUiEvent.ToggleSection -> {
+                val ready = _uiState.value as? DiagnosisUiState.Ready ?: return
+                val nextExpanded = if (event.category in ready.expandedSections) {
+                    ready.expandedSections - event.category
+                } else {
+                    ready.expandedSections + event.category
+                }
+                savedStateHandle[KEY_EXPANDED_SECTIONS] = ArrayList(nextExpanded.map { it.name })
+                updateReady { it.copy(expandedSections = nextExpanded) }
+            }
+
+            is DiagnosisUiEvent.OpenFindingDetail -> {
+                updateReady { it.copy(activeDetailFinding = event.finding) }
+            }
+
+            DiagnosisUiEvent.DismissFindingDetail -> {
+                // DD-6 §2 / §5: explicitly stop A/B loop playback when CorrectionDetailSheet is dismissed.
+                stopPlaybackIfActive()
+                updateReady { it.copy(activeDetailFinding = null, isPlaying = false) }
+            }
+
+            is DiagnosisUiEvent.SelectTimbreChoice -> {
+                logger.info(TAG, "Timbre choice selected for ${event.ruleId}: keepAsTrait=${event.keepAsTrait}")
+            }
+
+            DiagnosisUiEvent.ToggleAbLoopPlayback -> {
+                val ready = _uiState.value as? DiagnosisUiState.Ready ?: return
+                val finding = ready.activeDetailFinding
+                if (isAbLoopPlaying || finding == null) {
+                    stopPlaybackIfActive()
+                    updateReady { it.copy(isPlaying = false) }
+                } else {
+                    val loopRange = AbLoopClamp.clampFindingLoop(
+                        startMs = finding.startMs,
+                        endMs = finding.endMs,
+                        isSongWide = finding.isSongWide,
+                        totalDurationMs = totalDurationMs,
+                    )
+                    val startFrame = (loopRange?.first ?: 0L) * FRAMES_PER_MS
+                    lastEmittedErrorCode = 0
+                    val started = startComparePlayback(startFrame)
+                    if (started) {
+                        if (engineHandle != 0L) {
+                            gateway.seekMediaFrame(engineHandle, startFrame)
+                        }
+                        isAbLoopPlaying = true
+                        if (isUiStarted) {
+                            startEventPolling()
+                        }
+                        updateReady { it.copy(isPlaying = true) }
+                    } else {
+                        isAbLoopPlaying = false
+                        updateReady { it.copy(isPlaying = false) }
+                    }
+                }
+            }
+
+            is DiagnosisUiEvent.RetryWithFocus -> {
+                stopPlaybackIfActive()
+                val finding: FindingDto? = event.finding
+                val clamped = if (finding != null) {
+                    AbLoopClamp.clampFindingLoop(
+                        startMs = finding.startMs,
+                        endMs = finding.endMs,
+                        isSongWide = finding.isSongWide,
+                        totalDurationMs = totalDurationMs,
+                    )
+                } else {
+                    null
+                }
+                _effects.trySend(
+                    UiEffect.NavigateTo(
+                        SingRoute(
+                            mode = mode,
+                            songId = if (mode == SingMode.KARAOKE) songId else null,
+                            focusRuleId = finding?.ruleId,
+                            loopStartMs = clamped?.first,
+                            loopEndMs = clamped?.second,
+                        ),
+                    ),
+                )
+            }
+
+            DiagnosisUiEvent.ClickRerecord -> {
+                stopPlaybackIfActive()
+                _effects.trySend(
+                    UiEffect.NavigateTo(
+                        SingRoute(
+                            mode = mode,
+                            songId = if (mode == SingMode.KARAOKE) songId else null,
+                        ),
+                    ),
+                )
+            }
+
+            DiagnosisUiEvent.ClickOpenCalibration -> {
+                logger.info(TAG, "Open calibration requested from Diagnosis")
+            }
+
+            DiagnosisUiEvent.CancelRegeneration -> {
+                logger.info(TAG, "Cancel ref_features regeneration requested")
+                _effects.trySend(UiEffect.NavigateBack)
+            }
+
+            DiagnosisUiEvent.ClickBack -> {
+                stopPlaybackIfActive()
+                releaseLeaseSynchronously()
+                _effects.trySend(UiEffect.NavigateBack)
+            }
+        }
+    }
+
+    private fun stopPlaybackIfActive() {
+        stopEventPolling()
+        isAbLoopPlaying = false
+        if (engineHandle != 0L) {
+            gateway.stopAndFinalize(engineHandle, stopCounts, stopRatios)
+        }
+    }
+
+    private fun startComparePlayback(startFrame: Long): Boolean {
+        if (engineHandle == 0L) {
+            engineHandle = gateway.create(SAMPLE_RATE_HZ)
+        }
+        if (engineHandle == 0L) {
+            emitError(MwStatus.ERR_AUDIO_OPEN)
+            return false
+        }
+        val status = gateway.startCompare(
+            handle = engineHandle,
+            instPcmPath = "song_${songId.orEmpty()}_inst.pcm",
+            refVocalPcmPath = "song_${songId.orEmpty()}_vocal.pcm",
+            userPcmPath = "take_$takeId.pcm",
+            startMediaFrame = startFrame,
+        )
+        if (status != MwStatus.OK) {
+            emitError(status)
+            return false
+        }
+        return true
+    }
+
+    private fun applyCompareMix(preset: CompareMixPreset, lrSplit: Boolean) {
+        if (engineHandle == 0L) return
+        val status = gateway.setCompareMix(
+            handle = engineHandle,
+            refWeight = preset.refWeight,
+            userWeight = preset.userWeight,
+            instWeight = preset.instWeight,
+            lrSplit = lrSplit,
+        )
+        if (status != MwStatus.OK) {
+            emitError(status)
+        }
+    }
+
+    private fun startEventPolling() {
+        stopEventPolling()
+        eventPollJob = viewModelScope.launch {
+            while (isActive) {
+                if (engineHandle != 0L) {
+                    val rc = gateway.pollEngineEvent(engineHandle, pollEventBuffer)
+                    when {
+                        rc == 1 -> {
+                            val ev = pollEventBuffer[0]
+                            pollEventBuffer[0] = 0
+                            if (ev != 0 && ev != lastEmittedErrorCode) {
+                                lastEmittedErrorCode = ev
+                                emitError(ev)
+                            }
+                        }
+                        rc < 0 -> {
+                            if (rc != lastEmittedErrorCode) {
+                                lastEmittedErrorCode = rc
+                                emitError(rc)
+                            }
+                        }
+                    }
+                }
+                delay(EVENT_POLL_INTERVAL_MS)
+            }
+        }
+    }
+
+    private fun stopEventPolling() {
+        eventPollJob?.cancel()
+        eventPollJob = null
+    }
+
+    private fun emitError(statusCode: Int) {
+        val hint = resolver.recoveryHintForStatus(statusCode)
+        logger.warn(TAG, "Diagnosis error $statusCode: $hint")
+        _effects.trySend(UiEffect.ShowSnackbar(hint))
+    }
+
+    private inline fun updateReady(transform: (DiagnosisUiState.Ready) -> DiagnosisUiState.Ready) {
+        _uiState.update { current ->
+            if (current is DiagnosisUiState.Ready) transform(current) else current
+        }
+    }
+
+    private fun acquireLease() {
+        val newLease = leaseRegistry.acquire(songId = songId, takeId = takeId)
+        activeLease.getAndSet(newLease)?.close()
+    }
+
+    private fun releaseLeaseSynchronously() {
+        activeLease.getAndSet(null)?.close()
+    }
+
+    private fun readSavedMode(): SingMode {
+        val raw = savedStateHandle.get<String>(KEY_MODE) ?: return SingMode.SOLO
+        return runCatching { SingMode.valueOf(raw) }.getOrDefault(SingMode.SOLO)
+    }
+
+    override fun onCleared() {
+        stopPlaybackIfActive()
+        releaseLeaseSynchronously()
+        if (engineHandle != 0L) {
+            gateway.destroy(engineHandle)
+            engineHandle = 0L
+        }
+        super.onCleared()
+    }
+
+    companion object {
+        private const val TAG = "DiagnosisViewModel"
+        const val KEY_TAKE_ID = "takeId"
+        const val KEY_MODE = "mode"
+        const val KEY_SONG_ID = "songId"
+        const val KEY_SELECTED_TAB = "selectedTab"
+        const val KEY_MIX_PRESET = "mixPreset"
+        const val KEY_LR_SPLIT = "lrSplit"
+        const val KEY_EXPANDED_SECTIONS = "expandedSections"
+    }
+}
+
+// -----------------------------------------------------------------------------
+// CalibrationViewModel
+// -----------------------------------------------------------------------------
+
+class CalibrationViewModel(
+    private val gateway: AudioEngineGateway = NativeAudioEngineGateway(),
+    private val logger: DiagnosticRingLogger = DiagnosticRingLogger.shared,
+) : ViewModel() {
+    constructor() : this(
+        gateway = NativeAudioEngineGateway(),
+        logger = DiagnosticRingLogger.shared,
+    )
+
+    private val resolver = MessageKeyResolver(logger)
+    private val metricsBuffer = FloatArray(11)
+    private var engineHandle: Long = 0L
+    private var calibrationJob: Job? = null
+
+    private val _uiState = MutableStateFlow(CalibrationUiState())
+    val uiState: StateFlow<CalibrationUiState> = _uiState.asStateFlow()
+
+    private val _effects = Channel<UiEffect>(Channel.BUFFERED)
+    val effects: Flow<UiEffect> = _effects.receiveAsFlow()
+
+    fun onEvent(event: CalibrationUiEvent) {
+        when (event) {
+            is CalibrationUiEvent.StartPhase -> runPhase(event.phase)
+
+            CalibrationUiEvent.SkipOptionalPhase -> {
+                val current = _uiState.value.currentPhase
+                when (current) {
+                    CalibrationPhase.CHEST_BASELINE -> {
+                        _uiState.update {
+                            it.copy(
+                                currentPhase = CalibrationPhase.FALSETTO_BASELINE,
+                                phaseStatus = CalibrationPhaseStatus.Skipped,
+                            )
+                        }
+                    }
+
+                    CalibrationPhase.FALSETTO_BASELINE -> {
+                        _uiState.update {
+                            it.copy(phaseStatus = CalibrationPhaseStatus.Skipped)
+                        }
+                        applyCalibration()
+                    }
+
+                    else -> Unit
+                }
+            }
+
+            is CalibrationUiEvent.UpdateManualLatency -> {
+                val clamped = event.offsetSamples.coerceIn(MIN_LATENCY_OFFSET_SAMPLES, MAX_LATENCY_OFFSET_SAMPLES)
+                _uiState.update { it.copy(latencyOffsetSamples = clamped) }
+            }
+
+            CalibrationUiEvent.ApplyAndClose -> applyCalibration()
+
+            CalibrationUiEvent.Dismiss -> {
+                _effects.trySend(UiEffect.NavigateBack)
+            }
+        }
+    }
+
+    private fun runPhase(phase: CalibrationPhase) {
+        calibrationJob?.cancel()
+        _uiState.update {
+            it.copy(
+                currentPhase = phase,
+                phaseStatus = CalibrationPhaseStatus.Running,
+            )
+        }
+        calibrationJob = viewModelScope.launch {
+            if (engineHandle == 0L) {
+                engineHandle = gateway.create(SAMPLE_RATE_HZ)
+            }
+            val status = if (engineHandle != 0L) {
+                gateway.runCalibrationPhase(engineHandle, phase.ordinal + 1, metricsBuffer)
+            } else {
+                MwStatus.ERR_AUDIO_OPEN
+            }
+
+            when (status) {
+                MwStatus.OK -> {
+                    _uiState.update { current ->
+                        when (phase) {
+                            CalibrationPhase.SILENCE_NOISE_FLOOR -> current.copy(
+                                phaseStatus = CalibrationPhaseStatus.Succeeded,
+                                noiseFloorDbfs = metricsBuffer[0],
+                                floorClampRatio = metricsBuffer[1],
+                            )
+
+                            CalibrationPhase.LATENCY_LOOPBACK -> {
+                                val rawLatency = metricsBuffer[2]
+                                val nextLatency = if (rawLatency.isFinite()) {
+                                    rawLatency.toLong()
+                                        .coerceIn(MIN_LATENCY_OFFSET_SAMPLES, MAX_LATENCY_OFFSET_SAMPLES)
+                                } else {
+                                    current.latencyOffsetSamples
+                                }
+                                current.copy(
+                                    phaseStatus = CalibrationPhaseStatus.Succeeded,
+                                    latencyOffsetSamples = nextLatency,
+                                )
+                            }
+
+                            CalibrationPhase.CHEST_BASELINE,
+                            CalibrationPhase.FALSETTO_BASELINE,
+                            -> current.copy(phaseStatus = CalibrationPhaseStatus.Succeeded)
+                        }
+                    }
+                }
+
+                MwStatus.ERR_CALIBRATION_LOW_SNR -> {
+                    val hint = resolver.recoveryHintForStatus(status)
+                    logger.warn(TAG, "Calibration phase $phase low SNR: $hint")
+                    _uiState.update { it.copy(phaseStatus = CalibrationPhaseStatus.LowSnrFallback) }
+                    _effects.trySend(UiEffect.ShowSnackbar(hint))
+                }
+
+                else -> {
+                    val hint = resolver.recoveryHintForStatus(status)
+                    logger.warn(TAG, "Calibration phase $phase failed ($status): $hint")
+                    _uiState.update { it.copy(phaseStatus = CalibrationPhaseStatus.Error(status)) }
+                    _effects.trySend(UiEffect.ShowSnackbar(hint))
+                }
+            }
+        }
+    }
+
+    private fun applyCalibration() {
+        val state = _uiState.value
+        if (engineHandle == 0L) {
+            engineHandle = gateway.create(SAMPLE_RATE_HZ)
+        }
+        val status = if (engineHandle != 0L) {
+            gateway.applyCalibration(
+                handle = engineHandle,
+                noiseFloorDbfs = state.noiseFloorDbfs,
+                latencyOffsetSamples = state.latencyOffsetSamples,
+            )
+        } else {
+            MwStatus.ERR_AUDIO_OPEN
+        }
+        if (status != MwStatus.OK) {
+            val hint = resolver.recoveryHintForStatus(status)
+            logger.warn(TAG, "applyCalibration failed ($status): $hint")
+            _effects.trySend(UiEffect.ShowSnackbar(hint))
+            return
+        }
+        _effects.trySend(UiEffect.NavigateBack)
+    }
+
+    override fun onCleared() {
+        calibrationJob?.cancel()
+        calibrationJob = null
+        if (engineHandle != 0L) {
+            gateway.destroy(engineHandle)
+            engineHandle = 0L
+        }
+        super.onCleared()
+    }
+
+    companion object {
+        private const val TAG = "CalibrationViewModel"
+    }
+}

@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp"
+    android:height="180dp"
+    android:viewportWidth="320"
+    android:viewportHeight="180">
+    <!-- Background: stage-bg (#101820) -->
+    <path
+        android:fillColor="#101820"
+        android:pathData="M0,0H320V180H0Z" />
+    <!-- Pitch reference grid -->
+    <path
+        android:strokeColor="#2B3E52"
+        android:strokeWidth="1"
+        android:pathData="M24,48H296 M24,90H296 M24,132H296" />
+    <!-- High-register target guide bar -->
+    <path
+        android:fillColor="#2B3E52"
+        android:strokeColor="#6E8FAE"
+        android:strokeWidth="2"
+        android:pathData="M56,74 H264 A16,16 0 0,1 264,106 H56 A16,16 0 0,1 56,74 Z" />
+    <!-- Matched center portion highlight -->
+    <path
+        android:fillColor="#FBBF24"
+        android:pathData="M116,76 H204 V104 H116 Z" />
+    <!-- Sharp drift trace above target (pseudo-dashed coral red) -->
+    <path
+        android:strokeColor="#F87171"
+        android:strokeWidth="3"
+        android:strokeLineCap="round"
+        android:pathData="M56,46 H82 M94,46 H120 M132,46 H158" />
+    <!-- Upward triangle marker (sharp) -->
+    <path
+        android:fillColor="#F87171"
+        android:pathData="M108,28 L116,40 L100,40 Z" />
+    <!-- Flat drift trace below target (pseudo-dashed coral red) -->
+    <path
+        android:strokeColor="#F87171"
+        android:strokeWidth="3"
+        android:strokeLineCap="round"
+        android:pathData="M162,134 H188 M200,134 H226 M238,134 H264" />
+    <!-- Downward triangle marker (flat) -->
+    <path
+        android:fillColor="#F87171"
+        android:pathData="M214,152 L206,140 L222,140 Z" />
+    <!-- Correction arrows toward bar center -->
+    <path
+        android:strokeColor="#6E8FAE"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:pathData="M108,52 V70 M214,128 V110" />
+    <!-- Centered target voice line -->
+    <path
+        android:strokeColor="#101820"
+        android:strokeWidth="6"
+        android:strokeLineCap="round"
+        android:pathData="M116,90 H204" />
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="3"
+        android:strokeLineCap="round"
+        android:pathData="M116,90 H204" />
+</vector>

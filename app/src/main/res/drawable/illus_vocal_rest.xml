@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp"
+    android:height="180dp"
+    android:viewportWidth="320"
+    android:viewportHeight="180">
+    <!-- Background: alert-bg (#FEF3F2) -->
+    <path
+        android:fillColor="#FEF3F2"
+        android:pathData="M0,0H320V180H0Z" />
+    <!-- Baseline rest guide -->
+    <path
+        android:strokeColor="#1C2B33"
+        android:strokeWidth="1.5"
+        android:strokeAlpha="0.35"
+        android:pathData="M24,116H296" />
+    <!-- Vertical divider marking rest transition -->
+    <path
+        android:strokeColor="#1C2B33"
+        android:strokeWidth="1.5"
+        android:strokeLineCap="round"
+        android:strokeAlpha="0.5"
+        android:pathData="M156,36V144" />
+    <!-- Tension peak waveform (alert #B42318) -->
+    <path
+        android:strokeColor="#B42318"
+        android:strokeWidth="3"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M28,116 C38,54 48,54 58,116 C68,42 78,42 88,116 C98,52 108,52 118,116 C128,74 138,74 148,116" />
+    <!-- Peak ceiling marker -->
+    <path
+        android:strokeColor="#B42318"
+        android:strokeWidth="1.5"
+        android:strokeLineCap="round"
+        android:pathData="M56,42H98" />
+    <path
+        android:fillColor="#B42318"
+        android:pathData="M78,34 L84,42 L72,42 Z" />
+    <!-- Settling exhale / vocal rest curve (ink #1C2B33) -->
+    <path
+        android:strokeColor="#1C2B33"
+        android:strokeWidth="3"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M164,116 C182,88 198,108 216,116 C238,116 258,116 292,116" />
+    <!-- Subtle breath-release arcs -->
+    <path
+        android:strokeColor="#1C2B33"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:pathData="M226,96 C242,84 260,84 276,96" />
+    <path
+        android:strokeColor="#1C2B33"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:pathData="M236,80 C248,72 260,72 272,80" />
+    <!-- Calm endpoint dot -->
+    <path
+        android:fillColor="#1C2B33"
+        android:pathData="M292,116 m-5,0 a5,5 0,1 0,10 0 a5,5 0,1 0,-10 0" />
+</vector>

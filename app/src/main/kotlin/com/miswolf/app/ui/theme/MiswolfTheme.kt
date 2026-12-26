@@ -1,10 +1,12 @@
-package com.miswolf.app.theme
+package com.miswolf.app.ui.theme
 
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
@@ -124,6 +126,26 @@ data class MiswolfHeights(
     val standardMin: Dp = 48.dp,
     val recTrigger: Dp = 72.dp,
     val touchTargetMin: Dp = 48.dp,
+    val waveformHeight: Dp = 96.dp,
+    val bottomBarHeight: Dp = 64.dp,
+    val canvasMinHeight: Dp = 240.dp,
+)
+
+@Immutable
+data class MiswolfIconSize(
+    val sm: Dp = 20.dp,
+    val md: Dp = 22.dp,
+    val lg: Dp = 24.dp,
+)
+
+@Immutable
+data class MiswolfStroke(
+    val hairline: Dp = 1.dp,
+    val standard: Dp = 1.5.dp,
+    val voiceLine: Dp = 2.5.dp,
+    val voiceHalo: Dp = 4.5.dp,
+    val guideBarMinWidth: Dp = 6.dp,
+    val markerTriangle: Dp = 6.dp,
 )
 
 val LocalMiswolfColors = staticCompositionLocalOf { MiswolfColors() }
@@ -131,35 +153,101 @@ val LocalMiswolfTypography = staticCompositionLocalOf { MiswolfTypography() }
 val LocalMiswolfSpacing = staticCompositionLocalOf { MiswolfSpacing() }
 val LocalMiswolfRadius = staticCompositionLocalOf { MiswolfRadius() }
 val LocalMiswolfHeights = staticCompositionLocalOf { MiswolfHeights() }
+val LocalMiswolfIconSize = staticCompositionLocalOf { MiswolfIconSize() }
+val LocalMiswolfStroke = staticCompositionLocalOf { MiswolfStroke() }
 
 object MiswolfTokens {
-    val colors: MiswolfColors @Composable get() = LocalMiswolfColors.current
-    val typography: MiswolfTypography @Composable get() = LocalMiswolfTypography.current
-    val spacing: MiswolfSpacing @Composable get() = LocalMiswolfSpacing.current
-    val radius: MiswolfRadius @Composable get() = LocalMiswolfRadius.current
-    val heights: MiswolfHeights @Composable get() = LocalMiswolfHeights.current
+    val colors: MiswolfColors
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalMiswolfColors.current
+
+    val typography: MiswolfTypography
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalMiswolfTypography.current
+
+    val spacing: MiswolfSpacing
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalMiswolfSpacing.current
+
+    val radius: MiswolfRadius
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalMiswolfRadius.current
+
+    val heights: MiswolfHeights
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalMiswolfHeights.current
+
+    val iconSize: MiswolfIconSize
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalMiswolfIconSize.current
+
+    val stroke: MiswolfStroke
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalMiswolfStroke.current
 }
 
+private fun MiswolfColors.toMaterialColorScheme() = lightColorScheme(
+    primary = primary,
+    onPrimary = onPrimary,
+    secondary = brand,
+    onSecondary = onPrimary,
+    background = canvas,
+    onBackground = ink,
+    surface = surface,
+    onSurface = ink,
+    surfaceVariant = surfaceHover,
+    onSurfaceVariant = inkSecondary,
+    outline = border,
+    outlineVariant = hairline,
+    error = alert,
+    onError = onPrimary,
+    errorContainer = alertBg,
+    onErrorContainer = alert,
+)
+
+private fun MiswolfTypography.toMaterialTypography() = Typography(
+    displayLarge = metric,
+    displayMedium = display,
+    headlineSmall = title,
+    titleLarge = lyric,
+    titleMedium = heading,
+    bodyLarge = body,
+    bodyMedium = sub,
+    labelSmall = nav,
+)
+
 @Composable
-fun MiswolfTheme(content: @Composable () -> Unit) {
+fun MiswolfTheme(
+    content: @Composable () -> Unit,
+) {
     val colors = MiswolfColors()
-    val scheme = lightColorScheme(
-        primary = colors.primary,
-        onPrimary = colors.onPrimary,
-        background = colors.canvas,
-        onBackground = colors.ink,
-        surface = colors.surface,
-        onSurface = colors.ink,
-        error = colors.alert,
-        onError = colors.onPrimary,
-    )
+    val typography = MiswolfTypography()
+    val spacing = MiswolfSpacing()
+    val radius = MiswolfRadius()
+    val heights = MiswolfHeights()
+    val iconSize = MiswolfIconSize()
+    val stroke = MiswolfStroke()
+
     CompositionLocalProvider(
         LocalMiswolfColors provides colors,
-        LocalMiswolfTypography provides MiswolfTypography(),
-        LocalMiswolfSpacing provides MiswolfSpacing(),
-        LocalMiswolfRadius provides MiswolfRadius(),
-        LocalMiswolfHeights provides MiswolfHeights(),
+        LocalMiswolfTypography provides typography,
+        LocalMiswolfSpacing provides spacing,
+        LocalMiswolfRadius provides radius,
+        LocalMiswolfHeights provides heights,
+        LocalMiswolfIconSize provides iconSize,
+        LocalMiswolfStroke provides stroke,
     ) {
-        MaterialTheme(colorScheme = scheme, content = content)
+        MaterialTheme(
+            colorScheme = colors.toMaterialColorScheme(),
+            typography = typography.toMaterialTypography(),
+            content = content,
+        )
     }
 }

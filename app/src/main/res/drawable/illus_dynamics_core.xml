@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp"
+    android:height="180dp"
+    android:viewportWidth="320"
+    android:viewportHeight="180">
+    <!-- Background: stage-bg (#101820) -->
+    <path
+        android:fillColor="#101820"
+        android:pathData="M0,0H320V180H0Z" />
+    <!-- Baseline & divider between dynamics and 2.5-4kHz spectral core -->
+    <path
+        android:strokeColor="#2B3E52"
+        android:strokeWidth="1.5"
+        android:pathData="M24,140H296 M168,28V152" />
+    <!-- Left panel: A-section (quiet) vs Chorus (strong) bars -->
+    <path
+        android:fillColor="#6E8FAE"
+        android:pathData="M34,116H48V140H34Z M54,108H68V140H54Z M74,114H88V140H74Z" />
+    <path
+        android:fillColor="#FBBF24"
+        android:pathData="M100,62H114V140H100Z M120,44H134V140H120Z M140,56H154V140H140Z" />
+    <!-- Contrast delta arrow -->
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:pathData="M61,96 L127,36" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M129,34 L126,44 L119,37 Z" />
+    <!-- Right panel: 2.5-4kHz vocal core band highlight -->
+    <path
+        android:fillColor="#2B3E52"
+        android:fillAlpha="0.65"
+        android:pathData="M226,32H268V140H226Z" />
+    <path
+        android:strokeColor="#6E8FAE"
+        android:strokeWidth="1.5"
+        android:pathData="M226,32V140 M268,32V140" />
+    <!-- Muted/flat contour (coral red dashed) -->
+    <path
+        android:strokeColor="#F87171"
+        android:strokeWidth="2.5"
+        android:strokeLineCap="round"
+        android:pathData="M180,118 C196,104 206,106 218,112 M228,114 C242,116 254,116 266,118 M276,122 L294,132" />
+    <!-- Clear presence core contour (white/blue curve) -->
+    <path
+        android:strokeColor="#93C5FD"
+        android:strokeWidth="3"
+        android:strokeLineCap="round"
+        android:pathData="M180,118 C198,108 214,96 226,80 C238,54 256,54 268,82 C276,102 284,118 294,128" />
+    <!-- Peak highlight dot -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M247,60 m-4.5,0 a4.5,4.5 0,1 0,9 0 a4.5,4.5 0,1 0,-9 0" />
+</vector>
