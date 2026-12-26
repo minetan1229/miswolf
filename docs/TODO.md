@@ -36,8 +36,8 @@ Version: `1.2.0` (Detailed Design v1.1.0 Frozen)
   - 検証基準: 合成波形 `ctest` 全項目が `ASan+UBSan` / `TSan` 両方でパス。
 - [x] M1-02: `cpp/audio_engine` 実装（2層状態機械、単一非 RT 制御スレッド、48kHz 正規化、`raw_clip_ratio` / `discontinuity_samples` / `non_finite_count`、先読みダブルバッファ再生、4フェーズキャリブレーション）。
   - 検証基準: 実機/エミュレータで 5 分連続録音時に xrun 0・RT 内 malloc 0、`ErrorDisconnected` / フォーカス喪失時に安全停止すること。
-- [ ] M1-03: `core-domain` 2層診断ルールエンジン実装（Tier-0 厳格評価順、Solo/Karaoke 境界、ファルセット/力み交差抑止、2セクション振分、1パス `O(N)` `PhraseStats`）。
-  - 検証基準: 30,000 フレーム解析が JVM `< 50ms`、ルール順シャッフルテスト 100% 決定性一致。
+- [x] M1-03: `core-domain` 2層診断ルールエンジン実装（Tier-0 厳格評価順 1〜6、`CrossTrackAlignment`、`PhraseStatsScratch` `< 500 KiB`・固定パス `O(N+B)` `PhraseStatsBuilder`、全 16 ルール・発声安全交差抑止・19 `message_key` 日本語辞書・10ステップ `DiagnosisEngine`、5パネル独立監査＋全 Must-Fix 解消済）。
+  - 検証基準: JVM JUnit 10スイート 53/53 PASS（30,000 フレーム `< 15ms` / 60,000 フレーム `< 25ms`、`PhraseStatsScratch` `511,416 B < 500 KiB`、100回ルール順シャッフル 100% 決定性一致、`check_static_guardrails.py` 0違反、`check_licenses.py` PASS）。
 - [ ] M1-04: Home / Sing（Solo）/ Calibration モーダル / Diagnosis List（Solo）/ `CorrectionDetail`（Half/Peek・7種 VectorDrawable 図解）実装。
   - 検証基準: Roborazzi（`360dp`, `1.0x/1.3x`）パス、Sing Canvas 60fps 以上かつ Draw-phase のみ更新（Recomposition 0 回/秒）。
 
