@@ -1,5 +1,6 @@
 package com.miswolf.app.ui.state
 
+import com.miswolf.app.storage.ActiveTakeLeaseManager
 import com.miswolf.app.ui.navigation.SingMode
 import com.miswolf.domain.contracts.BaselineSource
 import com.miswolf.domain.contracts.DiagnosisSummaryDto
@@ -339,18 +340,24 @@ class LeaseToken internal constructor(
  * Tracks active song/take leases to prevent cache eviction while a screen is active.
  * Always acquires locks in deterministic order: `song_id` -> `take_id`.
  */
-class ActiveTakeLeaseRegistry {
+class ActiveTakeLeaseRegistry(
+    private val storageLeaseManager: ActiveTakeLeaseManager? = null,
+) {
     private val lock = Any()
     private val songRefCounts = HashMap<String, Int>()
     private val takeRefCounts = HashMap<String, Int>()
 
     /**
      * Acquires a lease for [songId] (optional) and [takeId] (optional).
-     * Always acquires `song_id` before `take_id` and records acquisition order deterministically.
+     * Always acquires `song_id` before `take_id` and mirrors active leases into [storageLeaseManager]
+     * when wired so LRU eviction and cache maintenance never delete in-use files.
      */
     fun acquire(songId: String? = null, takeId: String? = null): LeaseToken {
         val normSong = songId?.takeIf { it.isNotBlank() }
         val normTake = takeId?.takeIf { it.isNotBlank() }
+
+        val storageSongLease = normSong?.let { storageLeaseManager?.acquire(ActiveTakeLeaseManager.songKey(it)) }
+        val storageTakeLease = normTake?.let { storageLeaseManager?.acquire(ActiveTakeLeaseManager.takeKey(it)) }
 
         synchronized(lock) {
             if (normSong != null) {
@@ -362,15 +369,20 @@ class ActiveTakeLeaseRegistry {
         }
 
         return LeaseToken(songId = normSong, takeId = normTake) {
-            synchronized(lock) {
-                if (normTake != null) {
-                    val remaining = (takeRefCounts[normTake] ?: 0) - 1
-                    if (remaining <= 0) takeRefCounts.remove(normTake) else takeRefCounts[normTake] = remaining
+            try {
+                synchronized(lock) {
+                    if (normTake != null) {
+                        val remaining = (takeRefCounts[normTake] ?: 0) - 1
+                        if (remaining <= 0) takeRefCounts.remove(normTake) else takeRefCounts[normTake] = remaining
+                    }
+                    if (normSong != null) {
+                        val remaining = (songRefCounts[normSong] ?: 0) - 1
+                        if (remaining <= 0) songRefCounts.remove(normSong) else songRefCounts[normSong] = remaining
+                    }
                 }
-                if (normSong != null) {
-                    val remaining = (songRefCounts[normSong] ?: 0) - 1
-                    if (remaining <= 0) songRefCounts.remove(normSong) else songRefCounts[normSong] = remaining
-                }
+            } finally {
+                storageTakeLease?.close()
+                storageSongLease?.close()
             }
         }
     }

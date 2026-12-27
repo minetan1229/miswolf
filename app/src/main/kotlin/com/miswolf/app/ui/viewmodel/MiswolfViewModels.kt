@@ -12,8 +12,13 @@ import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.CreationExtras
 import androidx.navigation.toRoute
+import com.miswolf.app.MiswolfApplication
 import com.miswolf.app.diagnosis.CompareMixCalculator
 import com.miswolf.app.diagnosis.DiagnosisAnalysisPipeline
+import com.miswolf.app.diagnosis.PendingTakeAnalysisStore
+import com.miswolf.app.diagnosis.PendingTakeCapture
+import com.miswolf.app.diagnosis.TakeAnalysisOutcome
+import com.miswolf.app.diagnosis.TakeAnalysisUseCase
 import com.miswolf.app.diagnostics.DiagnosticRingLogger
 import com.miswolf.app.diagnostics.MessageKeyResolver
 import com.miswolf.app.karaoke.KaraokeGuideTrack
@@ -23,6 +28,7 @@ import com.miswolf.app.karaoke.SafAudioMetadata
 import com.miswolf.app.nativebridge.AudioEngineGateway
 import com.miswolf.app.nativebridge.MwStatus
 import com.miswolf.app.nativebridge.NativeAudioEngineGateway
+import com.miswolf.app.nativebridge.RealtimePitchSlot
 import com.miswolf.app.storage.ActiveTakeLeaseManager
 import com.miswolf.app.storage.CacheMaintenanceController
 import com.miswolf.app.storage.JsonFileAppPreferencesStore
@@ -74,9 +80,14 @@ import java.io.File
 import java.io.FileInputStream
 import java.nio.file.Files
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -161,12 +172,35 @@ fun isHtDemucsSupported(context: Context): Boolean {
 
 class HomeViewModel(
     private val savedStateHandle: SavedStateHandle,
+    private val takeSummaryRepository: TakeSummaryRepository? = null,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
+    constructor(savedStateHandle: SavedStateHandle) : this(
+        savedStateHandle = savedStateHandle,
+        takeSummaryRepository = null,
+        ioDispatcher = Dispatchers.IO,
+    )
+
     private val _uiState = MutableStateFlow(HomeUiState())
     val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
 
     private val _effects = Channel<UiEffect>(Channel.BUFFERED)
     val effects: Flow<UiEffect> = _effects.receiveAsFlow()
+
+    private var refreshJob: Job? = null
+
+    fun loadLatestSummary() {
+        val repo = takeSummaryRepository ?: return
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch(ioDispatcher) {
+            val latest = runCatching {
+                repo.loadAllTakeRecords().maxByOrNull { it.summary.createdAtUtc }?.summary
+            }.getOrNull()
+            withContext(Dispatchers.Main.immediate) {
+                refreshMetrics(lastTakeSummary = latest)
+            }
+        }
+    }
 
     fun refreshMetrics(
         lastTakeSummary: DiagnosisSummaryDto? = null,
@@ -226,6 +260,17 @@ class HomeViewModel(
     companion object {
         private const val TAG = "HomeViewModel"
         private const val KEY_LAST_REFRESH_TS = "home_last_refresh_ts"
+
+        fun factory(appContext: Context): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T {
+                val container = MiswolfApplication.containerFrom(appContext)
+                return HomeViewModel(
+                    savedStateHandle = extras.createSavedStateHandle(),
+                    takeSummaryRepository = container.takeSummaryRepository,
+                ) as T
+            }
+        }
     }
 }
 
@@ -239,6 +284,9 @@ class SingViewModel(
     private val leaseRegistry: ActiveTakeLeaseRegistry = MiswolfLeaseRegistryHolder.shared,
     private val logger: DiagnosticRingLogger = DiagnosticRingLogger.shared,
     private val storageLayout: MiswolfStorageLayout? = null,
+    private val pendingTakeStore: PendingTakeAnalysisStore? = null,
+    private val controlDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    private val cleanupScope: CoroutineScope? = null,
 ) : ViewModel() {
     constructor(savedStateHandle: SavedStateHandle) : this(
         savedStateHandle = savedStateHandle,
@@ -246,6 +294,9 @@ class SingViewModel(
         leaseRegistry = MiswolfLeaseRegistryHolder.shared,
         logger = DiagnosticRingLogger.shared,
         storageLayout = null,
+        pendingTakeStore = null,
+        controlDispatcher = Dispatchers.Main.immediate,
+        cleanupScope = null,
     )
 
     /**
@@ -258,7 +309,9 @@ class SingViewModel(
     private val finalizeCounts = LongArray(4)
     private val finalizeRatios = FloatArray(6)
 
+    @Volatile
     private var engineHandle: Long = 0L
+    private val isCleared = AtomicBoolean(false)
     private val activeLease = AtomicReference<LeaseToken?>(null)
     private var eventPollJob: Job? = null
     private var loadLrcJob: Job? = null
@@ -289,6 +342,9 @@ class SingViewModel(
         (route?.octaveShift ?: savedStateHandle.get<Int>(KEY_OCTAVE_SHIFT) ?: 0).coerceIn(-2, 2)
     private var activeTakeId: String =
         savedStateHandle.get<String>(KEY_ACTIVE_TAKE_ID) ?: generateTakeId()
+    private var activeUserPcmPath: String? = null
+    private var recordingStartFrame: Long = 0L
+    private var controlJob: Job? = null
 
     private val _uiState = MutableStateFlow(
         SingUiState(
@@ -396,15 +452,25 @@ class SingViewModel(
     }
 
     fun pollRealtimeFrame() {
-        if (engineHandle == 0L || !_uiState.value.isRecording) return
-        val rc = gateway.pollRealtimeFrame(engineHandle, frameState.jniMediaFrame, frameState.jniPitch)
-        if (rc != MwStatus.OK) return
+        val handle = engineHandle
+        val currentState = _uiState.value
+        if (handle == 0L || !currentState.isRecording) return
+        val rc = gateway.pollRealtimeFrame(handle, frameState.jniMediaFrame, frameState.jniPitch)
+        if (rc < 0) {
+            if (rc != lastEmittedErrorCode) {
+                lastEmittedErrorCode = rc
+                emitEngineError(rc)
+            }
+            return
+        }
+        if (rc == 0) return
         val mediaFramePos = frameState.jniMediaFrame[0]
         val dspFrameSeq = frameState.jniMediaFrame[1]
-        val smoothedF0Midi = frameState.jniPitch[0]
-        val voiced = frameState.jniPitch[1] > 0.5f
-        val clipping = frameState.jniPitch[5] > 0.5f
-        val discontinuity = frameState.jniPitch[6] > 0.5f
+        val rawSmoothedF0 = frameState.jniPitch[RealtimePitchSlot.SMOOTHED_F0_MIDI]
+        val smoothedF0Midi = if (rawSmoothedF0.isFinite()) rawSmoothedF0 else Float.NaN
+        val voiced = frameState.jniPitch[RealtimePitchSlot.VOICED_FLAG] > 0.5f && smoothedF0Midi.isFinite()
+        val clipping = frameState.jniPitch[RealtimePitchSlot.CLIPPING_FLAG] > 0.5f
+        val discontinuity = frameState.jniPitch[RealtimePitchSlot.DISCONTINUITY_FLAG] > 0.5f
         currentMediaFrame = mediaFramePos
         val currentMs = mediaFramePos / FRAMES_PER_MS
         val guideTrack = activeGuideTrack
@@ -418,7 +484,7 @@ class SingViewModel(
             latencyOffsetSamples = 0L,
             guideMidi = guideMidi,
             tuningOffsetCent = tuningOffsetCent,
-            octaveShift = _uiState.value.octaveShift,
+            octaveShift = currentState.octaveShift,
             clipping = clipping,
             discontinuity = discontinuity,
         )
@@ -439,11 +505,17 @@ class SingViewModel(
 
     fun seekToMs(positionMs: Long) {
         val clampedMs = positionMs.coerceAtLeast(0L)
-        currentMediaFrame = clampedMs * FRAMES_PER_MS
-        if (engineHandle != 0L) {
-            val status = gateway.seekMediaFrame(engineHandle, currentMediaFrame)
-            if (status != MwStatus.OK) {
-                emitEngineError(status)
+        val targetFrame = clampedMs * FRAMES_PER_MS
+        currentMediaFrame = targetFrame
+        val handle = engineHandle
+        if (handle != 0L) {
+            viewModelScope.launch(controlDispatcher) {
+                val status = gateway.seekMediaFrame(handle, targetFrame)
+                if (status != MwStatus.OK) {
+                    withContext(Dispatchers.Main.immediate) {
+                        emitEngineError(status)
+                    }
+                }
             }
         }
     }
@@ -515,11 +587,23 @@ class SingViewModel(
 
             SingUiEvent.ConfirmDiscardOnBack -> {
                 stopEventPolling()
-                if (_uiState.value.isRecording && engineHandle != 0L) {
-                    gateway.stopAndFinalize(engineHandle, finalizeCounts, finalizeRatios)
-                }
-                releaseLeaseSynchronously()
+                val handle = engineHandle
+                val wasRecording = _uiState.value.isRecording
                 _uiState.update { it.copy(isRecording = false) }
+                if (wasRecording && handle != 0L) {
+                    val scope = cleanupScope
+                    if (scope != null) {
+                        scope.launch(NonCancellable + controlDispatcher) {
+                            gateway.stopAndFinalize(handle, LongArray(4), FloatArray(6))
+                            releaseLeaseSynchronously()
+                        }
+                    } else {
+                        gateway.stopAndFinalize(handle, LongArray(4), FloatArray(6))
+                        releaseLeaseSynchronously()
+                    }
+                } else {
+                    releaseLeaseSynchronously()
+                }
                 _effects.trySend(UiEffect.NavigateBack)
             }
 
@@ -539,101 +623,158 @@ class SingViewModel(
         savedStateHandle[KEY_ACTIVE_TAKE_ID] = activeTakeId
         acquireLease()
 
-        if (engineHandle == 0L) {
-            engineHandle = gateway.create(SAMPLE_RATE_HZ)
-        }
-
+        val mode = _uiState.value.mode
         val startFrame = (_uiState.value.abLoopRangeMs?.first ?: 0L) * FRAMES_PER_MS
-        val status = if (engineHandle != 0L) {
-            when (_uiState.value.mode) {
-                SingMode.SOLO -> {
-                    val userPcmPath = runCatching {
-                        val safeTakeId = MiswolfStorageLayout.requireSafeSegment(activeTakeId, "takeId")
-                        storageLayout?.soloTakeUserPcmFile(safeTakeId)?.path ?: "take_$safeTakeId.pcm"
-                    }.getOrNull()
-                    if (userPcmPath != null) {
-                        gateway.startSolo(engineHandle, userPcmPath)
-                    } else {
-                        MwStatus.ERR_INVALID_ARG
-                    }
+        recordingStartFrame = startFrame
+        val takeIdSnapshot = activeTakeId
+
+        controlJob?.cancel()
+        controlJob = viewModelScope.launch(controlDispatcher) {
+            if (isCleared.get()) return@launch
+            if (engineHandle == 0L) {
+                val created = gateway.create(SAMPLE_RATE_HZ)
+                if (isCleared.get()) {
+                    if (created != 0L) gateway.destroy(created)
+                    return@launch
                 }
-                SingMode.KARAOKE -> {
-                    val resolvedPaths = runCatching {
-                        val safeSongId = MiswolfStorageLayout.requireSafeSegment(
-                            initialSongId.orEmpty(),
-                            "songId",
-                        )
-                        val safeTakeId = MiswolfStorageLayout.requireSafeSegment(activeTakeId, "takeId")
-                        val layout = storageLayout
-                        if (layout != null) {
-                            Triple(
-                                layout.songInstFile(safeSongId).path,
-                                layout.songRefVocalFile(safeSongId).path,
-                                layout.takeUserPcmFile(safeSongId, safeTakeId).path,
+                engineHandle = created
+            }
+            var resolvedUserPath: String? = null
+            val status = if (engineHandle != 0L) {
+                when (mode) {
+                    SingMode.SOLO -> {
+                        val userPcmPath = runCatching {
+                            val safeTakeId = MiswolfStorageLayout.requireSafeSegment(takeIdSnapshot, "takeId")
+                            val pcmFile = storageLayout?.soloTakeUserPcmFile(safeTakeId)
+                            pcmFile?.parentFile?.mkdirs()
+                            pcmFile?.path ?: "take_$safeTakeId.pcm"
+                        }.getOrNull()
+                        if (userPcmPath != null) {
+                            resolvedUserPath = userPcmPath
+                            gateway.startSolo(engineHandle, userPcmPath)
+                        } else {
+                            MwStatus.ERR_INVALID_ARG
+                        }
+                    }
+                    SingMode.KARAOKE -> {
+                        val resolvedPaths = runCatching {
+                            val safeSongId = MiswolfStorageLayout.requireSafeSegment(
+                                initialSongId.orEmpty(),
+                                "songId",
+                            )
+                            val safeTakeId = MiswolfStorageLayout.requireSafeSegment(takeIdSnapshot, "takeId")
+                            val layout = storageLayout
+                            if (layout != null) {
+                                val userFile = layout.takeUserPcmFile(safeSongId, safeTakeId)
+                                userFile.parentFile?.mkdirs()
+                                Triple(
+                                    layout.songInstFile(safeSongId).path,
+                                    layout.songRefVocalFile(safeSongId).path,
+                                    userFile.path,
+                                )
+                            } else {
+                                Triple(
+                                    "song_${safeSongId}_inst.pcm",
+                                    "song_${safeSongId}_vocal.pcm",
+                                    "take_$safeTakeId.pcm",
+                                )
+                            }
+                        }.getOrNull()
+                        if (resolvedPaths != null) {
+                            resolvedUserPath = resolvedPaths.third
+                            gateway.startKaraoke(
+                                handle = engineHandle,
+                                instPcmPath = resolvedPaths.first,
+                                refVocalPcmPath = resolvedPaths.second,
+                                outUserPcmPath = resolvedPaths.third,
+                                startMediaFrame = startFrame,
                             )
                         } else {
-                            Triple(
-                                "song_${safeSongId}_inst.pcm",
-                                "song_${safeSongId}_vocal.pcm",
-                                "take_$safeTakeId.pcm",
-                            )
+                            MwStatus.ERR_INVALID_ARG
                         }
-                    }.getOrNull()
-                    if (resolvedPaths != null) {
-                        gateway.startKaraoke(
-                            handle = engineHandle,
-                            instPcmPath = resolvedPaths.first,
-                            refVocalPcmPath = resolvedPaths.second,
-                            outUserPcmPath = resolvedPaths.third,
-                            startMediaFrame = startFrame,
-                        )
-                    } else {
-                        MwStatus.ERR_INVALID_ARG
                     }
                 }
+            } else {
+                MwStatus.ERR_AUDIO_OPEN
             }
-        } else {
-            MwStatus.ERR_AUDIO_OPEN
-        }
 
-        if (status != MwStatus.OK) {
-            releaseLeaseSynchronously()
-            emitEngineError(status)
-            return
-        }
-
-        currentMediaFrame = startFrame
-        lastEmittedErrorCode = 0
-        _uiState.update { it.copy(isRecording = true, audioError = null) }
-        if (isUiStarted) {
-            startEventPolling()
+            withContext(Dispatchers.Main.immediate) {
+                if (status != MwStatus.OK) {
+                    activeUserPcmPath = null
+                    releaseLeaseSynchronously()
+                    emitEngineError(status)
+                    return@withContext
+                }
+                activeUserPcmPath = resolvedUserPath
+                currentMediaFrame = startFrame
+                lastEmittedErrorCode = 0
+                _uiState.update { it.copy(isRecording = true, audioError = null) }
+                if (isUiStarted) {
+                    startEventPolling()
+                }
+            }
         }
     }
 
     private fun stopRecordingAndNavigate() {
         stopEventPolling()
-        val status = if (engineHandle != 0L) {
-            gateway.stopAndFinalize(engineHandle, finalizeCounts, finalizeRatios)
-        } else {
-            MwStatus.OK
-        }
-        releaseLeaseSynchronously()
-        _uiState.update { it.copy(isRecording = false) }
+        val takeIdSnapshot = activeTakeId
+        val modeSnapshot = _uiState.value.mode
+        val songIdSnapshot = initialSongId
+        val userPcmPathSnapshot = activeUserPcmPath
+        val btMicSnapshot = _uiState.value.btMicWarning
+        val startFrameSnapshot = recordingStartFrame
 
-        if (status != MwStatus.OK) {
-            emitEngineError(status)
-            return
+        controlJob?.cancel()
+        controlJob = viewModelScope.launch(controlDispatcher) {
+            val countsSnapshot = LongArray(4)
+            val ratiosSnapshot = FloatArray(6)
+            val handle = engineHandle
+            val status = if (handle != 0L) {
+                gateway.stopAndFinalize(handle, countsSnapshot, ratiosSnapshot)
+            } else {
+                MwStatus.OK
+            }
+            if (status == MwStatus.OK && userPcmPathSnapshot != null) {
+                pendingTakeStore?.put(
+                    PendingTakeCapture(
+                        takeId = takeIdSnapshot,
+                        mode = modeSnapshot,
+                        songId = songIdSnapshot,
+                        userPcmPath = userPcmPathSnapshot,
+                        takeStartMediaFrame = startFrameSnapshot,
+                        recordedSamples = countsSnapshot[0],
+                        discontinuitySamples = countsSnapshot[1],
+                        nonFiniteCount = countsSnapshot[2],
+                        voicedDurationMs = countsSnapshot[3],
+                        rawClipRatio = ratiosSnapshot[0],
+                        clipRatioVoiced = ratiosSnapshot[1],
+                        agcSuspected = ratiosSnapshot[2] > 0.5f,
+                        hpfSuspected = ratiosSnapshot[3] > 0.5f,
+                        noiseFloorDbfs = ratiosSnapshot[4],
+                        floorClampRatio = ratiosSnapshot[5],
+                        isBtMic = btMicSnapshot,
+                    ),
+                )
+            }
+            withContext(Dispatchers.Main.immediate) {
+                releaseLeaseSynchronously()
+                _uiState.update { it.copy(isRecording = false) }
+                if (status != MwStatus.OK) {
+                    emitEngineError(status)
+                    return@withContext
+                }
+                _effects.trySend(
+                    UiEffect.NavigateTo(
+                        DiagnosisRoute(
+                            takeId = takeIdSnapshot,
+                            mode = modeSnapshot,
+                            songId = songIdSnapshot,
+                        ),
+                    ),
+                )
+            }
         }
-
-        _effects.trySend(
-            UiEffect.NavigateTo(
-                DiagnosisRoute(
-                    takeId = activeTakeId,
-                    mode = _uiState.value.mode,
-                    songId = initialSongId,
-                ),
-            ),
-        )
     }
 
     private fun startEventPolling() {
@@ -698,13 +839,34 @@ class SingViewModel(
     private fun generateTakeId(): String = UUID.randomUUID().toString()
 
     override fun onCleared() {
+        isCleared.set(true)
         loadLrcJob?.cancel()
         loadLrcJob = null
+        controlJob?.cancel()
+        controlJob = null
         stopEventPolling()
-        releaseLeaseSynchronously()
-        if (engineHandle != 0L) {
-            gateway.destroy(engineHandle)
-            engineHandle = 0L
+        val handleToDestroy = engineHandle
+        engineHandle = 0L
+        val wasRecording = _uiState.value.isRecording
+        if (handleToDestroy != 0L) {
+            val scope = cleanupScope
+            if (scope != null) {
+                scope.launch(NonCancellable + controlDispatcher) {
+                    if (wasRecording) {
+                        gateway.stopAndFinalize(handleToDestroy, LongArray(4), FloatArray(6))
+                    }
+                    gateway.destroy(handleToDestroy)
+                    releaseLeaseSynchronously()
+                }
+            } else {
+                if (wasRecording) {
+                    gateway.stopAndFinalize(handleToDestroy, LongArray(4), FloatArray(6))
+                }
+                gateway.destroy(handleToDestroy)
+                releaseLeaseSynchronously()
+            }
+        } else {
+            releaseLeaseSynchronously()
         }
         super.onCleared()
     }
@@ -726,11 +888,15 @@ class SingViewModel(
         fun factory(appContext: Context): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T {
-                val savedStateHandle = extras.createSavedStateHandle()
-                val layout = MiswolfStorageLayout(appContext.applicationContext.filesDir)
+                val container = MiswolfApplication.containerFrom(appContext)
                 return SingViewModel(
-                    savedStateHandle = savedStateHandle,
-                    storageLayout = layout,
+                    savedStateHandle = extras.createSavedStateHandle(),
+                    gateway = container.audioGateway,
+                    leaseRegistry = container.leaseRegistry,
+                    storageLayout = container.storageLayout,
+                    pendingTakeStore = container.pendingTakeAnalysisStore,
+                    controlDispatcher = container.audioControlDispatcher,
+                    cleanupScope = container.appScope,
                 ) as T
             }
         }
@@ -748,6 +914,9 @@ class DiagnosisViewModel(
     private val logger: DiagnosticRingLogger = DiagnosticRingLogger.shared,
     private val storageLayout: MiswolfStorageLayout? = null,
     private val takeSummaryRepository: TakeSummaryRepository? = storageLayout?.let { TakeSummaryRepository(it) },
+    private val takeAnalysisUseCase: TakeAnalysisUseCase? = null,
+    private val controlDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    private val cleanupScope: CoroutineScope? = null,
 ) : ViewModel() {
     constructor(savedStateHandle: SavedStateHandle) : this(
         savedStateHandle = savedStateHandle,
@@ -756,6 +925,9 @@ class DiagnosisViewModel(
         logger = DiagnosticRingLogger.shared,
         storageLayout = null,
         takeSummaryRepository = null,
+        takeAnalysisUseCase = null,
+        controlDispatcher = Dispatchers.Main.immediate,
+        cleanupScope = null,
     )
 
     /**
@@ -776,7 +948,9 @@ class DiagnosisViewModel(
     private val mode: SingMode = route?.mode ?: readSavedMode()
     private val songId: String? = route?.songId ?: savedStateHandle.get<String>(KEY_SONG_ID)
 
+    @Volatile
     private var engineHandle: Long = 0L
+    private val isCleared = AtomicBoolean(false)
     private val activeLease = AtomicReference<LeaseToken?>(null)
     private var eventPollJob: Job? = null
     private var analysisJob: Job? = null
@@ -796,34 +970,96 @@ class DiagnosisViewModel(
 
     init {
         acquireLease()
-        if (takeId.isNotBlank() && takeSummaryRepository != null) {
+        if (takeId.isNotBlank() && (takeSummaryRepository != null || takeAnalysisUseCase != null)) {
             loadPersistedSummaryJob = viewModelScope.launch(Dispatchers.IO) {
-                val record = runCatching {
-                    takeSummaryRepository.loadSummary(takeId = takeId, mode = mode, songId = songId)
-                }.getOrNull() ?: return@launch
+                val record = takeSummaryRepository?.let { repo ->
+                    runCatching {
+                        repo.loadSummary(takeId = takeId, mode = mode, songId = songId)
+                    }.getOrNull()
+                }
+                if (record != null) {
+                    withContext(Dispatchers.Main.immediate) {
+                        applyLoadedSummary(
+                            summary = record.summary,
+                            totalDurationMs = record.summary.soloMetrics.voicedDurationMs.takeIf { it > 0L }
+                                ?: DEFAULT_TOTAL_DURATION_MS,
+                            hasUserPcm = record.hasPcmAudio,
+                            hasSongAudio = record.hasSongAudio,
+                        )
+                    }
+                    return@launch
+                }
+
+                val useCase = takeAnalysisUseCase ?: return@launch
+                val outcome = withContext(controlDispatcher) {
+                    if (isCleared.get()) {
+                        return@withContext TakeAnalysisOutcome.Failure(
+                            statusCode = MwStatus.ERR_CANCELLED,
+                            message = "Analysis cancelled",
+                        )
+                    }
+                    if (engineHandle == 0L) {
+                        val created = gateway.create(SAMPLE_RATE_HZ)
+                        if (isCleared.get()) {
+                            if (created != 0L) gateway.destroy(created)
+                            return@withContext TakeAnalysisOutcome.Failure(
+                                statusCode = MwStatus.ERR_CANCELLED,
+                                message = "Analysis cancelled",
+                            )
+                        }
+                        engineHandle = created
+                    }
+                    useCase.analyzePendingTake(
+                        takeId = takeId,
+                        mode = mode,
+                        songId = songId,
+                        engineHandle = engineHandle,
+                    )
+                }
                 withContext(Dispatchers.Main.immediate) {
-                    if (_uiState.value is DiagnosisUiState.LoadingSkeleton) {
-                        val rejectReason = record.summary.tier0RejectReason
-                        if (record.summary.tier0Status == Tier0Status.REJECT && rejectReason != null) {
-                            _uiState.value = DiagnosisUiState.Tier0Rejected(
-                                rejectReason = rejectReason,
-                                actionHint = resolver.rejectGuidanceForReason(rejectReason).second,
+                    if (_uiState.value !is DiagnosisUiState.LoadingSkeleton) return@withContext
+                    when (outcome) {
+                        is TakeAnalysisOutcome.Success -> {
+                            applyLoadedSummary(
+                                summary = outcome.result.summary,
+                                totalDurationMs = outcome.totalDurationMs,
+                                hasUserPcm = outcome.hasUserPcm,
+                                hasSongAudio = outcome.hasSongAudio,
                             )
-                        } else {
-                            if (savedStateHandle.get<Int>(KEY_OCTAVE_SHIFT) == null) {
-                                savedStateHandle[KEY_OCTAVE_SHIFT] = record.summary.octaveShift
-                            }
-                            setReadySummary(
-                                summary = record.summary,
-                                totalDurationMs = record.summary.soloMetrics.voicedDurationMs.takeIf { it > 0L }
-                                    ?: DEFAULT_TOTAL_DURATION_MS,
-                                hasUserPcm = record.hasPcmAudio,
-                                hasSongAudio = record.hasSongAudio,
-                            )
+                        }
+                        is TakeAnalysisOutcome.Failure -> {
+                            emitError(outcome.statusCode)
+                            _effects.trySend(UiEffect.NavigateBack)
                         }
                     }
                 }
             }
+        }
+    }
+
+    private fun applyLoadedSummary(
+        summary: DiagnosisSummaryDto,
+        totalDurationMs: Long,
+        hasUserPcm: Boolean,
+        hasSongAudio: Boolean,
+    ) {
+        if (_uiState.value !is DiagnosisUiState.LoadingSkeleton) return
+        val rejectReason = summary.tier0RejectReason
+        if (summary.tier0Status == Tier0Status.REJECT && rejectReason != null) {
+            _uiState.value = DiagnosisUiState.Tier0Rejected(
+                rejectReason = rejectReason,
+                actionHint = resolver.rejectGuidanceForReason(rejectReason).second,
+            )
+        } else {
+            if (savedStateHandle.get<Int>(KEY_OCTAVE_SHIFT) == null) {
+                savedStateHandle[KEY_OCTAVE_SHIFT] = summary.octaveShift
+            }
+            setReadySummary(
+                summary = summary,
+                totalDurationMs = totalDurationMs,
+                hasUserPcm = hasUserPcm,
+                hasSongAudio = hasSongAudio,
+            )
         }
     }
 
@@ -951,14 +1187,20 @@ class DiagnosisViewModel(
                         return
                     }
                     lastEmittedErrorCode = 0
-                    val started = startComparePlayback(0L)
-                    if (started) {
-                        if (isUiStarted) {
-                            startEventPolling()
+                    val mixPreset = ready.mixPreset
+                    val lrSplit = ready.lrSplit
+                    viewModelScope.launch(controlDispatcher) {
+                        val started = startComparePlaybackOnControlLane(0L, mixPreset, lrSplit)
+                        withContext(Dispatchers.Main.immediate) {
+                            if (started) {
+                                if (isUiStarted) {
+                                    startEventPolling()
+                                }
+                                updateReady { it.copy(isPlaying = true) }
+                            } else {
+                                updateReady { it.copy(isPlaying = false) }
+                            }
                         }
-                        updateReady { it.copy(isPlaying = true) }
-                    } else {
-                        updateReady { it.copy(isPlaying = false) }
                     }
                 } else {
                     stopPlaybackIfActive()
@@ -968,10 +1210,15 @@ class DiagnosisViewModel(
 
             is DiagnosisUiEvent.SeekTo -> {
                 val frame = event.ms.coerceAtLeast(0L) * FRAMES_PER_MS
-                if (engineHandle != 0L) {
-                    val status = gateway.seekMediaFrame(engineHandle, frame)
-                    if (status != MwStatus.OK) {
-                        emitError(status)
+                viewModelScope.launch(controlDispatcher) {
+                    val handle = engineHandle
+                    if (handle != 0L) {
+                        val status = gateway.seekMediaFrame(handle, frame)
+                        if (status != MwStatus.OK) {
+                            withContext(Dispatchers.Main.immediate) {
+                                emitError(status)
+                            }
+                        }
                     }
                 }
             }
@@ -1020,21 +1267,30 @@ class DiagnosisViewModel(
                     )
                     val startFrame = (loopRange?.first ?: 0L) * FRAMES_PER_MS
                     lastEmittedErrorCode = 0
-                    val started = startComparePlayback(startFrame)
-                    if (started) {
-                        if (engineHandle != 0L) {
-                            gateway.seekMediaFrame(engineHandle, startFrame)
+                    val mixPreset = ready.mixPreset
+                    val lrSplit = ready.lrSplit
+                    viewModelScope.launch(controlDispatcher) {
+                        val started = startComparePlaybackOnControlLane(startFrame, mixPreset, lrSplit)
+                        if (started) {
+                            val handle = engineHandle
+                            if (handle != 0L) {
+                                gateway.seekMediaFrame(handle, startFrame)
+                            }
                         }
-                        isAbLoopPlaying = true
-                        waveformHolder.loopRangeMs.value = loopRange
-                        if (isUiStarted) {
-                            startEventPolling()
+                        withContext(Dispatchers.Main.immediate) {
+                            if (started) {
+                                isAbLoopPlaying = true
+                                waveformHolder.loopRangeMs.value = loopRange
+                                if (isUiStarted) {
+                                    startEventPolling()
+                                }
+                                updateReady { it.copy(isPlaying = true) }
+                            } else {
+                                isAbLoopPlaying = false
+                                waveformHolder.loopRangeMs.value = null
+                                updateReady { it.copy(isPlaying = false) }
+                            }
                         }
-                        updateReady { it.copy(isPlaying = true) }
-                    } else {
-                        isAbLoopPlaying = false
-                        waveformHolder.loopRangeMs.value = null
-                        updateReady { it.copy(isPlaying = false) }
                     }
                 }
             }
@@ -1104,17 +1360,36 @@ class DiagnosisViewModel(
         stopEventPolling()
         isAbLoopPlaying = false
         waveformHolder.loopRangeMs.value = null
-        if (engineHandle != 0L) {
-            gateway.stopAndFinalize(engineHandle, stopCounts, stopRatios)
+        val handle = engineHandle
+        if (handle != 0L) {
+            val scope = cleanupScope
+            if (scope != null) {
+                scope.launch(NonCancellable + controlDispatcher) {
+                    gateway.stopAndFinalize(handle, LongArray(4), FloatArray(6))
+                }
+            } else {
+                gateway.stopAndFinalize(handle, LongArray(4), FloatArray(6))
+            }
         }
     }
 
-    private fun startComparePlayback(startFrame: Long): Boolean {
+    private suspend fun startComparePlaybackOnControlLane(
+        startFrame: Long,
+        mixPreset: CompareMixPreset,
+        lrSplit: Boolean,
+    ): Boolean {
+        if (isCleared.get()) return false
         if (engineHandle == 0L) {
-            engineHandle = gateway.create(SAMPLE_RATE_HZ)
+            val created = gateway.create(SAMPLE_RATE_HZ)
+            if (isCleared.get()) {
+                if (created != 0L) gateway.destroy(created)
+                return false
+            }
+            engineHandle = created
         }
-        if (engineHandle == 0L) {
-            emitError(MwStatus.ERR_AUDIO_OPEN)
+        val handle = engineHandle
+        if (handle == 0L) {
+            withContext(Dispatchers.Main.immediate) { emitError(MwStatus.ERR_AUDIO_OPEN) }
             return false
         }
         val resolvedPaths = runCatching {
@@ -1141,29 +1416,37 @@ class DiagnosisViewModel(
             }
         }.getOrNull()
         if (resolvedPaths == null) {
-            emitError(MwStatus.ERR_INVALID_ARG)
+            withContext(Dispatchers.Main.immediate) { emitError(MwStatus.ERR_INVALID_ARG) }
             return false
         }
         val status = gateway.startCompare(
-            handle = engineHandle,
+            handle = handle,
             instPcmPath = resolvedPaths.first,
             refVocalPcmPath = resolvedPaths.second,
             userPcmPath = resolvedPaths.third,
             startMediaFrame = startFrame,
         )
         if (status != MwStatus.OK) {
-            emitError(status)
+            withContext(Dispatchers.Main.immediate) { emitError(status) }
             return false
         }
-        val ready = _uiState.value as? DiagnosisUiState.Ready
-        if (ready != null) {
-            applyCompareMix(ready.mixPreset, ready.lrSplit)
-        }
+        applyCompareMixOnControlLane(handle, mixPreset, lrSplit)
         return true
     }
 
     private fun applyCompareMix(preset: CompareMixPreset, lrSplit: Boolean) {
-        if (engineHandle == 0L) return
+        viewModelScope.launch(controlDispatcher) {
+            val handle = engineHandle
+            if (handle == 0L) return@launch
+            applyCompareMixOnControlLane(handle, preset, lrSplit)
+        }
+    }
+
+    private suspend fun applyCompareMixOnControlLane(
+        handle: Long,
+        preset: CompareMixPreset,
+        lrSplit: Boolean,
+    ) {
         val gains = CompareMixCalculator.computeMix(
             preset = preset,
             lrSplit = lrSplit,
@@ -1171,14 +1454,14 @@ class DiagnosisViewModel(
             userRmsDbfs = userRmsDbfs,
         )
         val status = gateway.setCompareMix(
-            handle = engineHandle,
+            handle = handle,
             refWeight = gains.refWeight,
             userWeight = gains.userWeight,
             instWeight = gains.instWeight,
             lrSplit = gains.lrSplit,
         )
         if (status != MwStatus.OK) {
-            emitError(status)
+            withContext(Dispatchers.Main.immediate) { emitError(status) }
         }
     }
 
@@ -1242,16 +1525,31 @@ class DiagnosisViewModel(
     }
 
     override fun onCleared() {
+        isCleared.set(true)
         loadPersistedSummaryJob?.cancel()
         loadPersistedSummaryJob = null
         analysisJob?.cancel()
         analysisJob = null
-        stopPlaybackIfActive()
+        stopEventPolling()
+        isAbLoopPlaying = false
         waveformHolder.clear()
-        releaseLeaseSynchronously()
-        if (engineHandle != 0L) {
-            gateway.destroy(engineHandle)
-            engineHandle = 0L
+        val handleToDestroy = engineHandle
+        engineHandle = 0L
+        if (handleToDestroy != 0L) {
+            val scope = cleanupScope
+            if (scope != null) {
+                scope.launch(NonCancellable + controlDispatcher) {
+                    gateway.stopAndFinalize(handleToDestroy, LongArray(4), FloatArray(6))
+                    gateway.destroy(handleToDestroy)
+                    releaseLeaseSynchronously()
+                }
+            } else {
+                gateway.stopAndFinalize(handleToDestroy, LongArray(4), FloatArray(6))
+                gateway.destroy(handleToDestroy)
+                releaseLeaseSynchronously()
+            }
+        } else {
+            releaseLeaseSynchronously()
         }
         super.onCleared()
     }
@@ -1270,11 +1568,16 @@ class DiagnosisViewModel(
         fun factory(appContext: Context): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T {
-                val savedStateHandle = extras.createSavedStateHandle()
-                val layout = MiswolfStorageLayout(appContext.applicationContext.filesDir)
+                val container = MiswolfApplication.containerFrom(appContext)
                 return DiagnosisViewModel(
-                    savedStateHandle = savedStateHandle,
-                    storageLayout = layout,
+                    savedStateHandle = extras.createSavedStateHandle(),
+                    gateway = container.audioGateway,
+                    leaseRegistry = container.leaseRegistry,
+                    storageLayout = container.storageLayout,
+                    takeSummaryRepository = container.takeSummaryRepository,
+                    takeAnalysisUseCase = container.takeAnalysisUseCase,
+                    controlDispatcher = container.audioControlDispatcher,
+                    cleanupScope = container.appScope,
                 ) as T
             }
         }
@@ -1288,15 +1591,21 @@ class DiagnosisViewModel(
 class CalibrationViewModel(
     private val gateway: AudioEngineGateway = NativeAudioEngineGateway(),
     private val logger: DiagnosticRingLogger = DiagnosticRingLogger.shared,
+    private val controlDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    private val cleanupScope: CoroutineScope? = null,
 ) : ViewModel() {
     constructor() : this(
         gateway = NativeAudioEngineGateway(),
         logger = DiagnosticRingLogger.shared,
+        controlDispatcher = Dispatchers.Main.immediate,
+        cleanupScope = null,
     )
 
     private val resolver = MessageKeyResolver(logger)
     private val metricsBuffer = FloatArray(11)
+    @Volatile
     private var engineHandle: Long = 0L
+    private val isCleared = AtomicBoolean(false)
     private var calibrationJob: Job? = null
 
     private val _uiState = MutableStateFlow(CalibrationUiState())
@@ -1354,13 +1663,21 @@ class CalibrationViewModel(
             )
         }
         calibrationJob = viewModelScope.launch {
-            if (engineHandle == 0L) {
-                engineHandle = gateway.create(SAMPLE_RATE_HZ)
-            }
-            val status = if (engineHandle != 0L) {
-                gateway.runCalibrationPhase(engineHandle, phase.ordinal + 1, metricsBuffer)
-            } else {
-                MwStatus.ERR_AUDIO_OPEN
+            val status = withContext(controlDispatcher) {
+                if (isCleared.get()) return@withContext MwStatus.ERR_CANCELLED
+                if (engineHandle == 0L) {
+                    val created = gateway.create(SAMPLE_RATE_HZ)
+                    if (isCleared.get()) {
+                        if (created != 0L) gateway.destroy(created)
+                        return@withContext MwStatus.ERR_CANCELLED
+                    }
+                    engineHandle = created
+                }
+                if (engineHandle != 0L) {
+                    gateway.runCalibrationPhase(engineHandle, phase.ordinal + 1, metricsBuffer)
+                } else {
+                    MwStatus.ERR_AUDIO_OPEN
+                }
             }
 
             when (status) {
@@ -1413,39 +1730,70 @@ class CalibrationViewModel(
 
     private fun applyCalibration() {
         val state = _uiState.value
-        if (engineHandle == 0L) {
-            engineHandle = gateway.create(SAMPLE_RATE_HZ)
+        viewModelScope.launch {
+            val status = withContext(controlDispatcher) {
+                if (isCleared.get()) return@withContext MwStatus.ERR_CANCELLED
+                if (engineHandle == 0L) {
+                    val created = gateway.create(SAMPLE_RATE_HZ)
+                    if (isCleared.get()) {
+                        if (created != 0L) gateway.destroy(created)
+                        return@withContext MwStatus.ERR_CANCELLED
+                    }
+                    engineHandle = created
+                }
+                if (engineHandle != 0L) {
+                    gateway.applyCalibration(
+                        handle = engineHandle,
+                        noiseFloorDbfs = state.noiseFloorDbfs,
+                        latencyOffsetSamples = state.latencyOffsetSamples,
+                    )
+                } else {
+                    MwStatus.ERR_AUDIO_OPEN
+                }
+            }
+            if (status != MwStatus.OK) {
+                val hint = resolver.recoveryHintForStatus(status)
+                logger.warn(TAG, "applyCalibration failed ($status): $hint")
+                _effects.trySend(UiEffect.ShowSnackbar(hint))
+                return@launch
+            }
+            _effects.trySend(UiEffect.NavigateBack)
         }
-        val status = if (engineHandle != 0L) {
-            gateway.applyCalibration(
-                handle = engineHandle,
-                noiseFloorDbfs = state.noiseFloorDbfs,
-                latencyOffsetSamples = state.latencyOffsetSamples,
-            )
-        } else {
-            MwStatus.ERR_AUDIO_OPEN
-        }
-        if (status != MwStatus.OK) {
-            val hint = resolver.recoveryHintForStatus(status)
-            logger.warn(TAG, "applyCalibration failed ($status): $hint")
-            _effects.trySend(UiEffect.ShowSnackbar(hint))
-            return
-        }
-        _effects.trySend(UiEffect.NavigateBack)
     }
 
     override fun onCleared() {
+        isCleared.set(true)
         calibrationJob?.cancel()
         calibrationJob = null
-        if (engineHandle != 0L) {
-            gateway.destroy(engineHandle)
-            engineHandle = 0L
+        val handleToDestroy = engineHandle
+        engineHandle = 0L
+        if (handleToDestroy != 0L) {
+            val scope = cleanupScope
+            if (scope != null) {
+                scope.launch(NonCancellable + controlDispatcher) {
+                    gateway.destroy(handleToDestroy)
+                }
+            } else {
+                gateway.destroy(handleToDestroy)
+            }
         }
         super.onCleared()
     }
 
     companion object {
         private const val TAG = "CalibrationViewModel"
+
+        fun factory(appContext: Context): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                val container = MiswolfApplication.containerFrom(appContext)
+                return CalibrationViewModel(
+                    gateway = container.audioGateway,
+                    controlDispatcher = container.audioControlDispatcher,
+                    cleanupScope = container.appScope,
+                ) as T
+            }
+        }
     }
 }
 
@@ -1556,12 +1904,14 @@ class SettingsViewModel(
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
                 val safeAppContext = appContext.applicationContext
+                val container = MiswolfApplication.containerFrom(safeAppContext)
                 return SettingsViewModel(
                     controllerFactory = { scope ->
-                        createDefaultSettingsController(
-                            filesDir = safeAppContext.filesDir,
+                        SettingsStateController(
+                            maintenance = container.cacheMaintenance,
                             isHtDemucsAvailable = isHtDemucsSupported(safeAppContext),
                             scope = scope,
+                            ioDispatcher = Dispatchers.IO,
                         )
                     },
                 ) as T
@@ -1629,12 +1979,14 @@ class GrowthViewModel(
         fun factory(appContext: Context): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                val safeAppContext = appContext.applicationContext
+                val container = MiswolfApplication.containerFrom(appContext)
                 return GrowthViewModel(
                     controllerFactory = { scope ->
-                        createDefaultGrowthController(
-                            filesDir = safeAppContext.filesDir,
+                        GrowthStateController(
+                            repository = container.takeSummaryRepository,
+                            lruManager = container.lruManager,
                             scope = scope,
+                            ioDispatcher = Dispatchers.IO,
                         )
                     },
                 ) as T

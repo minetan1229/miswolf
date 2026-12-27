@@ -1,13 +1,22 @@
 package com.miswolf.app.ui.navigation
 
+import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
@@ -18,8 +27,11 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
-import com.miswolf.app.storage.MiswolfStorageLayout
+import com.miswolf.app.MiswolfApplication
+import com.miswolf.app.ui.components.RecordAudioPermissionDialog
+import com.miswolf.app.ui.components.openAppPermissionSettings
 import com.miswolf.app.ui.screens.CalibrationModal
+import com.miswolf.app.ui.state.CalibrationUiEvent
 import com.miswolf.app.ui.screens.DiagnosisScreen
 import com.miswolf.app.ui.screens.GrowthScreen
 import com.miswolf.app.ui.screens.HomeScreen
@@ -74,12 +86,14 @@ fun MiswolfNavHost(
 ) {
     val context = LocalContext.current
     val appContext = context.applicationContext
-    val storageLayout = remember(appContext) { MiswolfStorageLayout(appContext.filesDir) }
+    val storageLayout = remember(appContext) { MiswolfApplication.containerFrom(appContext).storageLayout }
+    val homeFactory = remember(appContext) { HomeViewModel.factory(appContext) }
     val karaokeFactory = remember(appContext) { KaraokeViewModel.factory(appContext) }
     val growthFactory = remember(appContext) { GrowthViewModel.factory(appContext) }
     val settingsFactory = remember(appContext) { SettingsViewModel.factory(appContext) }
     val singFactory = remember(appContext) { SingViewModel.factory(appContext) }
     val diagnosisFactory = remember(appContext) { DiagnosisViewModel.factory(appContext) }
+    val calibrationFactory = remember(appContext) { CalibrationViewModel.factory(appContext) }
 
     NavHost(
         navController = navController,
@@ -87,8 +101,15 @@ fun MiswolfNavHost(
         modifier = modifier,
     ) {
         composable<HomeRoute> {
-            val homeViewModel: HomeViewModel = viewModel()
-            val state by homeViewModel.uiState.collectAsState()
+            val homeViewModel: HomeViewModel = viewModel(factory = homeFactory)
+            val state by homeViewModel.uiState.collectAsStateWithLifecycle()
+            val lifecycleOwner = LocalLifecycleOwner.current
+
+            LaunchedEffect(lifecycleOwner, homeViewModel) {
+                lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                    homeViewModel.loadLatestSummary()
+                }
+            }
 
             CollectUiEffects(
                 effects = homeViewModel.effects,
@@ -110,7 +131,7 @@ fun MiswolfNavHost(
 
         composable<KaraokeRoute> {
             val karaokeViewModel: KaraokeViewModel = viewModel(factory = karaokeFactory)
-            val state by karaokeViewModel.uiState.collectAsState()
+            val state by karaokeViewModel.uiState.collectAsStateWithLifecycle()
 
             LaunchedEffect(karaokeViewModel) {
                 onRegisterMiniBarActionHandler { action ->
@@ -185,7 +206,7 @@ fun MiswolfNavHost(
 
         composable<SingRoute> {
             val singViewModel: SingViewModel = viewModel(factory = singFactory)
-            val state by singViewModel.uiState.collectAsState()
+            val state by singViewModel.uiState.collectAsStateWithLifecycle()
             val lifecycleOwner = LocalLifecycleOwner.current
 
             LaunchedEffect(lifecycleOwner) {
@@ -225,10 +246,75 @@ fun MiswolfNavHost(
                 }
             }
 
+            var showMicRationaleDialog by remember { mutableStateOf(false) }
+            var micPermanentlyDenied by remember { mutableStateOf(false) }
+            var hasRequestedMicOnce by rememberSaveable { mutableStateOf(false) }
+
+            val micPermissionLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestPermission(),
+            ) { granted ->
+                if (granted) {
+                    showMicRationaleDialog = false
+                    micPermanentlyDenied = false
+                    singViewModel.onEvent(SingUiEvent.ToggleRecording)
+                } else {
+                    val activity = context.findActivity()
+                    val shouldShowRationale = activity != null &&
+                        ActivityCompat.shouldShowRequestPermissionRationale(
+                            activity,
+                            Manifest.permission.RECORD_AUDIO,
+                        )
+                    micPermanentlyDenied = hasRequestedMicOnce && !shouldShowRationale
+                    showMicRationaleDialog = true
+                }
+            }
+
+            if (showMicRationaleDialog) {
+                RecordAudioPermissionDialog(
+                    permanentlyDenied = micPermanentlyDenied,
+                    onRequestAgain = {
+                        showMicRationaleDialog = false
+                        hasRequestedMicOnce = true
+                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    },
+                    onOpenAppSettings = {
+                        showMicRationaleDialog = false
+                        openAppPermissionSettings(context)
+                    },
+                    onDismiss = { showMicRationaleDialog = false },
+                )
+            }
+
             SingScreen(
                 state = state,
                 frameState = singViewModel.frameState,
-                onEvent = singViewModel::onEvent,
+                onEvent = { event ->
+                    if (event == SingUiEvent.ToggleRecording && !state.isRecording) {
+                        val granted = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.RECORD_AUDIO,
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (granted) {
+                            singViewModel.onEvent(event)
+                        } else {
+                            val activity = context.findActivity()
+                            val showRationale = activity != null &&
+                                ActivityCompat.shouldShowRequestPermissionRationale(
+                                    activity,
+                                    Manifest.permission.RECORD_AUDIO,
+                                )
+                            if (showRationale) {
+                                micPermanentlyDenied = false
+                                showMicRationaleDialog = true
+                            } else {
+                                hasRequestedMicOnce = true
+                                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+                        }
+                    } else {
+                        singViewModel.onEvent(event)
+                    }
+                },
                 onPollFrame = singViewModel::pollRealtimeFrame,
                 onPickLrcFile = {
                     runCatching {
@@ -242,7 +328,7 @@ fun MiswolfNavHost(
 
         composable<DiagnosisRoute> {
             val diagnosisViewModel: DiagnosisViewModel = viewModel(factory = diagnosisFactory)
-            val state by diagnosisViewModel.uiState.collectAsState()
+            val state by diagnosisViewModel.uiState.collectAsStateWithLifecycle()
             val lifecycleOwner = LocalLifecycleOwner.current
 
             LaunchedEffect(lifecycleOwner) {
@@ -289,8 +375,52 @@ fun MiswolfNavHost(
     }
 
     if (showCalibrationModal) {
-        val calibrationViewModel: CalibrationViewModel = viewModel()
-        val calibrationState by calibrationViewModel.uiState.collectAsState()
+        val calibrationViewModel: CalibrationViewModel = viewModel(factory = calibrationFactory)
+        val calibrationState by calibrationViewModel.uiState.collectAsStateWithLifecycle()
+        var pendingCalibrationEvent by remember { mutableStateOf<CalibrationUiEvent.StartPhase?>(null) }
+        var showCalMicDialog by remember { mutableStateOf(false) }
+        var calMicPermanentlyDenied by remember { mutableStateOf(false) }
+        var calHasRequestedMicOnce by rememberSaveable { mutableStateOf(false) }
+
+        val calMicLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.RequestPermission(),
+        ) { granted ->
+            val pending = pendingCalibrationEvent
+            pendingCalibrationEvent = null
+            if (granted && pending != null) {
+                showCalMicDialog = false
+                calMicPermanentlyDenied = false
+                calibrationViewModel.onEvent(pending)
+            } else if (!granted) {
+                val activity = context.findActivity()
+                val shouldShow = activity != null &&
+                    ActivityCompat.shouldShowRequestPermissionRationale(
+                        activity,
+                        Manifest.permission.RECORD_AUDIO,
+                    )
+                calMicPermanentlyDenied = calHasRequestedMicOnce && !shouldShow
+                showCalMicDialog = true
+            }
+        }
+
+        if (showCalMicDialog) {
+            RecordAudioPermissionDialog(
+                permanentlyDenied = calMicPermanentlyDenied,
+                onRequestAgain = {
+                    showCalMicDialog = false
+                    calHasRequestedMicOnce = true
+                    calMicLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                },
+                onOpenAppSettings = {
+                    showCalMicDialog = false
+                    openAppPermissionSettings(context)
+                },
+                onDismiss = {
+                    showCalMicDialog = false
+                    pendingCalibrationEvent = null
+                },
+            )
+        }
 
         CollectUiEffects(
             effects = calibrationViewModel.effects,
@@ -301,14 +431,41 @@ fun MiswolfNavHost(
 
         CalibrationModal(
             state = calibrationState,
-            onEvent = calibrationViewModel::onEvent,
+            onEvent = { event ->
+                if (event is CalibrationUiEvent.StartPhase) {
+                    val granted = ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.RECORD_AUDIO,
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (granted) {
+                        calibrationViewModel.onEvent(event)
+                    } else {
+                        pendingCalibrationEvent = event
+                        val activity = context.findActivity()
+                        val showRationale = activity != null &&
+                            ActivityCompat.shouldShowRequestPermissionRationale(
+                                activity,
+                                Manifest.permission.RECORD_AUDIO,
+                            )
+                        if (showRationale) {
+                            calMicPermanentlyDenied = false
+                            showCalMicDialog = true
+                        } else {
+                            calHasRequestedMicOnce = true
+                            calMicLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    }
+                } else {
+                    calibrationViewModel.onEvent(event)
+                }
+            },
             onDismiss = onDismissCalibration,
         )
     }
 
     if (showSettingsSheet) {
         val settingsViewModel: SettingsViewModel = viewModel(factory = settingsFactory)
-        val settingsState by settingsViewModel.uiState.collectAsState()
+        val settingsState by settingsViewModel.uiState.collectAsStateWithLifecycle()
 
         LaunchedEffect(Unit) {
             settingsViewModel.refreshUsage()
@@ -373,3 +530,9 @@ private fun CollectUiEffects(
     }
 }
 
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}

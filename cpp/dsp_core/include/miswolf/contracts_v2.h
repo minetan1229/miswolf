@@ -36,18 +36,36 @@ enum MwStatus : int32_t {
     MW_ERR_BUFFER_TOO_SMALL = -103,
     MW_ERR_SONG_TOO_LONG = -104,
     MW_ERR_CANCELLED = -105,
+    MW_ERR_BUSY = -106,
     MW_ERR_AUDIO_OPEN_FAILED = -201,
     MW_ERR_AUDIO_DISCONNECTED = -202,
     MW_ERR_AUDIO_FOCUS_LOST = -203,
     MW_ERR_AUDIO_ZERO_SILENCE = -204,
     MW_ERR_CALIBRATION_LOW_SNR = -205,
+    MW_ERR_AUDIO_TIMEOUT = -206,
     MW_ERR_CRC_MISMATCH = -301,
     MW_ERR_VERSION_MISMATCH = -302,
     MW_ERR_NON_FINITE_DETECTED = -303,
     MW_ERR_FORMAT_CORRUPT = -304,
     MW_ERR_IO_FAILED = -401,
     MW_ERR_OUT_OF_MEMORY = -402,
+    MW_ERR_DISK_FULL = -403,
     MW_ERR_INTERNAL = -500,
+};
+
+static_assert(MW_ERR_BUSY != MW_ERR_INVALID_STATE, "MwStatus codes must be unique");
+static_assert(MW_ERR_AUDIO_TIMEOUT != MW_ERR_CALIBRATION_LOW_SNR, "MwStatus codes must be unique");
+static_assert(MW_ERR_DISK_FULL != MW_ERR_OUT_OF_MEMORY, "MwStatus codes must be unique");
+
+enum MwRealtimePitchSlot : uint32_t {
+    MW_RT_F0_MIDI = 0,
+    MW_RT_SMOOTHED_F0_MIDI = 1,
+    MW_RT_PITCH_CONFIDENCE = 2,
+    MW_RT_VOICED_FLAG = 3,
+    MW_RT_RMS_DBFS = 4,
+    MW_RT_CLIPPING_FLAG = 5,
+    MW_RT_DISCONTINUITY_FLAG = 6,
+    MW_RT_FLOAT_COUNT = 7,
 };
 
 enum MwChannel : uint32_t {

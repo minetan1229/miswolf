@@ -56,6 +56,7 @@ interface LruIndexStore {
  */
 class JsonFileLruIndexStore(
     private val indexFile: File,
+    private val allowedRootDir: File? = indexFile.parentFile,
 ) : LruIndexStore {
     override fun load(): List<LruEntry> {
         if (!indexFile.exists() || !indexFile.isFile) {
@@ -74,7 +75,19 @@ class JsonFileLruIndexStore(
                     sizeBytes = obj.getValue("size_bytes").jsonPrimitive.long,
                     lastAccessedUtcMs = obj.getValue("last_accessed_utc_ms").jsonPrimitive.long,
                     isPinned = obj.getValue("is_pinned").jsonPrimitive.boolean,
-                    targetFiles = obj.getValue("target_file_paths").jsonArray.map { File(it.jsonPrimitive.content) },
+                    targetFiles = obj.getValue("target_file_paths").jsonArray.mapNotNull { elem ->
+                        val rawPath = elem.jsonPrimitive.content
+                        if (rawPath.isBlank()) return@mapNotNull null
+                        val file = File(rawPath)
+                        val rootPrefix = allowedRootDir?.canonicalFile?.path?.let { root ->
+                            if (root.endsWith(File.separator)) root else root + File.separator
+                        }
+                        if (rootPrefix != null) {
+                            val canon = runCatching { file.canonicalPath }.getOrNull() ?: return@mapNotNull null
+                            if (!canon.startsWith(rootPrefix)) return@mapNotNull null
+                        }
+                        file
+                    },
                 )
             }
         } catch (_: Exception) {
@@ -152,14 +165,18 @@ class StorageLruManager(
         require(maxBytes in 1L..HARD_MAX_BYTES) {
             "maxBytes must be in 1..$HARD_MAX_BYTES, got $maxBytes"
         }
-        if (indexStore != null) {
-            val restored = indexStore.load()
-            synchronized(lock) {
-                for (entry in restored) {
-                    validateProtectedFiles(entry)
-                    entries[entry.key] = entry
-                }
-            }
+    }
+
+    private var indexLoaded: Boolean = (indexStore == null)
+
+    private fun ensureLoadedLocked() {
+        if (indexLoaded) return
+        indexLoaded = true
+        val store = indexStore ?: return
+        val restored = store.load()
+        for (entry in restored) {
+            validateProtectedFiles(entry)
+            entries[entry.key] = entry
         }
     }
 
@@ -168,6 +185,7 @@ class StorageLruManager(
             "maxBytes must be in 1..$HARD_MAX_BYTES, got $newMaxBytes"
         }
         synchronized(lock) {
+            ensureLoadedLocked()
             maxBytes = newMaxBytes
         }
     }
@@ -175,6 +193,7 @@ class StorageLruManager(
     fun upsert(entry: LruEntry) {
         validateProtectedFiles(entry)
         synchronized(lock) {
+            ensureLoadedLocked()
             entries[entry.key] = entry
             persistLocked()
         }
@@ -182,6 +201,7 @@ class StorageLruManager(
 
     fun touch(key: String, accessedUtcMs: Long) {
         synchronized(lock) {
+            ensureLoadedLocked()
             val existing = entries[key] ?: return
             entries[key] = existing.copy(lastAccessedUtcMs = accessedUtcMs)
             persistLocked()
@@ -190,6 +210,7 @@ class StorageLruManager(
 
     fun setPinned(key: String, pinned: Boolean) {
         synchronized(lock) {
+            ensureLoadedLocked()
             val existing = entries[key] ?: return
             if (pinned && key in evictingKeys) return
             entries[key] = existing.copy(isPinned = pinned)
@@ -198,6 +219,7 @@ class StorageLruManager(
     }
 
     fun togglePinnedByTakeId(takeId: String): Boolean? = synchronized(lock) {
+            ensureLoadedLocked()
         val existing = entries.values.firstOrNull {
             it.kind == LruItemKind.USER_PCM && it.takeId == takeId && it.key !in evictingKeys
         } ?: return@synchronized null
@@ -208,6 +230,7 @@ class StorageLruManager(
     }
 
     fun remove(key: String): LruEntry? = synchronized(lock) {
+            ensureLoadedLocked()
         val removed = entries.remove(key)
         if (removed != null) {
             persistLocked()
@@ -216,10 +239,12 @@ class StorageLruManager(
     }
 
     fun totalBytes(): Long = synchronized(lock) {
+            ensureLoadedLocked()
         entries.values.sumOf { it.sizeBytes }
     }
 
     fun snapshot(): List<LruEntry> = synchronized(lock) {
+            ensureLoadedLocked()
         entries.values.toList()
     }
 
@@ -231,6 +256,7 @@ class StorageLruManager(
 
         // Step 1: Per karaoke song cap (max 10 unpinned user.pcm, excluding _solo).
         val karaokeSongs: Map<String, List<LruEntry>> = synchronized(lock) {
+            ensureLoadedLocked()
             entries.values
                 .filter {
                     it.kind == LruItemKind.USER_PCM &&
@@ -263,6 +289,7 @@ class StorageLruManager(
         // Step 2: Global cap — evict oldest unleased, unpinned user.pcm first (including _solo).
         if (totalBytes() > limit) {
             val userPcmCandidates = synchronized(lock) {
+            ensureLoadedLocked()
                 entries.values
                     .filter { it.kind == LruItemKind.USER_PCM && !it.isPinned }
                     .sortedWith(compareBy<LruEntry> { it.lastAccessedUtcMs }.thenBy { it.key })
@@ -281,6 +308,7 @@ class StorageLruManager(
         // Step 3: Global cap — evict oldest unleased, unpinned song large file sets.
         if (totalBytes() > limit) {
             val songCandidates = synchronized(lock) {
+            ensureLoadedLocked()
                 entries.values
                     .filter { it.kind == LruItemKind.SONG_LARGE_SET && !it.isPinned }
                     .sortedWith(compareBy<LruEntry> { it.lastAccessedUtcMs }.thenBy { it.key })
@@ -306,6 +334,7 @@ class StorageLruManager(
 
     private fun tryEvictEntry(entry: LruEntry): Boolean {
         val current = synchronized(lock) {
+            ensureLoadedLocked()
             val latest = entries[entry.key]
             if (latest == null || latest.isPinned || entry.key in evictingKeys) {
                 return false
@@ -329,6 +358,7 @@ class StorageLruManager(
 
             if (succeeded) {
                 synchronized(lock) {
+            ensureLoadedLocked()
                     entries.remove(current.key)
                     persistLocked()
                 }
@@ -336,6 +366,7 @@ class StorageLruManager(
             succeeded
         } finally {
             synchronized(lock) {
+            ensureLoadedLocked()
                 evictingKeys.remove(entry.key)
             }
         }

@@ -30,6 +30,33 @@ class DiagnosisAnalysisPipeline(
     private val scratch = PhraseStatsScratch()
     private val lock = Any()
 
+    /**
+     * Production entry point requiring measured [tier0Input] without silent default substitution.
+     */
+    fun analyzeStrict(
+        userFeatures: ExtractedFeaturesDto,
+        tier0Input: Tier0GuardInput,
+        refFeatures: ExtractedFeaturesDto? = null,
+        rmsDbfs100fps: FloatArray = FloatArray(0),
+        waveformWidth: Int = 1024,
+        takeId: String = "take_analysis",
+        songId: String? = null,
+        createdAtUtc: String = "1970-01-01T00:00:00Z",
+        takeStartMediaFrame: Long = 0L,
+        calibration: CalibrationProfileDto? = null,
+    ): DiagnosisPipelineResult = analyze(
+        userFeatures = userFeatures,
+        refFeatures = refFeatures,
+        rmsDbfs100fps = rmsDbfs100fps,
+        waveformWidth = waveformWidth,
+        takeId = takeId,
+        songId = songId,
+        createdAtUtc = createdAtUtc,
+        takeStartMediaFrame = takeStartMediaFrame,
+        tier0Input = tier0Input,
+        calibration = calibration,
+    )
+
     fun analyze(
         userFeatures: ExtractedFeaturesDto,
         refFeatures: ExtractedFeaturesDto? = null,

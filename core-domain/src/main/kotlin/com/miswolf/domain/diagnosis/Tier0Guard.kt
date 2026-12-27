@@ -48,14 +48,19 @@ object Tier0Guard {
             warnings.add(Tier0Warning.SYS_CLIP_WARN)
         }
 
-        // 3. Discontinuity samples and ratio
-        val voicedSamples = maxOf(tier0Input.voicedDurationMs.toDouble() * SAMPLES_PER_MS_48K, 1.0)
-        val discontinuityRatio = tier0Input.discontinuitySamples.toDouble() / voicedSamples
+        // 3. Discontinuity samples and ratio (guard 0-voiced duration to avoid dividing by 1.0)
+        val discontinuityRatio = if (tier0Input.voicedDurationMs > 0L) {
+            val voicedSamples = tier0Input.voicedDurationMs.toDouble() * SAMPLES_PER_MS_48K
+            tier0Input.discontinuitySamples.toDouble() / voicedSamples
+        } else {
+            0.0
+        }
         if (tier0Input.discontinuitySamples > DISCONTINUITY_REJECT_SAMPLES ||
             discontinuityRatio > DISCONTINUITY_REJECT_RATIO
         ) {
             return reject(Tier0RejectReason.SYS_DISCONTINUITY_REJECT, voicedRmsMedianDbfs)
-        } else if (tier0Input.discontinuitySamples > DISCONTINUITY_WARN_SAMPLES) {
+        }
+        if (tier0Input.discontinuitySamples > DISCONTINUITY_WARN_SAMPLES) {
             warnings.add(Tier0Warning.SYS_DISCONTINUITY_WARN)
         }
 

@@ -8,6 +8,7 @@ import com.miswolf.app.ui.canvas.SingCanvasFrameState
 import com.miswolf.app.ui.state.ThermalLevel
 import com.miswolf.app.ui.theme.MiswolfTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -66,6 +67,7 @@ class SingCanvasZeroRecompositionTest {
         repeat(120) {
             composeTestRule.mainClock.advanceTimeByFrame()
         }
+        assertTrue("onPollFrame must be invoked across frames", frameSeq > 0L)
         assertEquals(
             "SingCanvas composition must not recompose during 120fps draw-phase updates",
             baselineRecompositions,
