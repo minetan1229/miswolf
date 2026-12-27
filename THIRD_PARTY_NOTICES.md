@@ -9,7 +9,7 @@ Only **MIT** and **Apache-2.0** licensed components are permitted in this sectio
 ### Native Audio & ML Runtime
 
 - **Google Oboe** (`com.google.oboe:oboe:1.9.3`) — Apache-2.0
-- **ONNX Runtime Mobile** (`com.microsoft.onnxruntime:onnxruntime-android:1.20.0`) — MIT
+- **ONNX Runtime Mobile** (`com.microsoft.onnxruntime:onnxruntime-android:1.22.0`) — MIT
 - **Android NDK `libc++_shared.so`** (NDK `28.0.13004108`, `ANDROID_STL=c++_shared`) — `Apache-2.0 WITH LLVM-exception`
 
 ### Kotlin Runtime & Standard Libraries

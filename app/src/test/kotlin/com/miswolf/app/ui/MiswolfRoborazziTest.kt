@@ -78,8 +78,12 @@ class MiswolfRoborazziTest {
         filePath: String,
         fontScale: Float,
         useDialogNode: Boolean = false,
+        disableAutoAdvance: Boolean = false,
         content: @Composable () -> Unit,
     ) {
+        if (disableAutoAdvance) {
+            composeTestRule.mainClock.autoAdvance = false
+        }
         composeTestRule.setContent {
             val baseDensity = LocalDensity.current
             CompositionLocalProvider(
@@ -90,8 +94,15 @@ class MiswolfRoborazziTest {
                 }
             }
         }
+        if (disableAutoAdvance) {
+            repeat(2) {
+                composeTestRule.mainClock.advanceTimeByFrame()
+            }
+        }
         if (useDialogNode) {
-            composeTestRule.waitForIdle()
+            if (!disableAutoAdvance) {
+                composeTestRule.waitForIdle()
+            }
             composeTestRule.onNode(isDialog()).captureRoboImage(filePath)
         } else {
             composeTestRule.onRoot().captureRoboImage(filePath)
@@ -287,7 +298,11 @@ class MiswolfRoborazziTest {
     fun singScreen_360dp() {
         val state = sampleSingState()
         val frameState = SingCanvasFrameState()
-        captureAtFontScale("roborazzi/sing_360dp_1.0x.png", fontScale = 1.0f) {
+        captureAtFontScale(
+            filePath = "roborazzi/sing_360dp_1.0x.png",
+            fontScale = 1.0f,
+            disableAutoAdvance = true,
+        ) {
             SingScreen(state = state, frameState = frameState, onEvent = {})
         }
     }
@@ -296,7 +311,11 @@ class MiswolfRoborazziTest {
     fun singScreen_360dp_fontScale1_3() {
         val state = sampleSingState()
         val frameState = SingCanvasFrameState()
-        captureAtFontScale("roborazzi/sing_360dp_1.3x.png", fontScale = 1.3f) {
+        captureAtFontScale(
+            filePath = "roborazzi/sing_360dp_1.3x.png",
+            fontScale = 1.3f,
+            disableAutoAdvance = true,
+        ) {
             SingScreen(state = state, frameState = frameState, onEvent = {})
         }
     }

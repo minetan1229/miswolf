@@ -84,8 +84,10 @@ class JsonFileAppPreferencesStore(
                 cacheLimitMib = normalizeCacheLimitMib(cacheLimitMib),
             )
         } catch (e: Exception) {
+            val reason = e.message ?: e::class.java.simpleName
             System.err.println(
-                "JsonFileAppPreferencesStore: failed to parse preferences (${e.message ?: e::class.java.simpleName}), falling back to defaults: ${file.absolutePath}",
+                "JsonFileAppPreferencesStore: failed to parse preferences ($reason), " +
+                    "falling back to defaults: ${file.absolutePath}",
             )
             AppSettingsSnapshot()
         }

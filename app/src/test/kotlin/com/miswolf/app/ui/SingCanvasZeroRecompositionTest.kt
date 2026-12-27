@@ -32,6 +32,7 @@ class SingCanvasZeroRecompositionTest {
         var frameSeq = 0L
         var recompositionCount = 0
 
+        composeTestRule.mainClock.autoAdvance = false
         composeTestRule.setContent {
             val stableState = remember { frameState }
             MiswolfTheme {
@@ -57,14 +58,14 @@ class SingCanvasZeroRecompositionTest {
             }
         }
 
-        composeTestRule.waitForIdle()
+        repeat(2) {
+            composeTestRule.mainClock.advanceTimeByFrame()
+        }
         val baselineRecompositions = recompositionCount
 
         repeat(120) {
             composeTestRule.mainClock.advanceTimeByFrame()
         }
-
-        composeTestRule.waitForIdle()
         assertEquals(
             "SingCanvas composition must not recompose during 120fps draw-phase updates",
             baselineRecompositions,
