@@ -821,6 +821,74 @@ bool test_correlation_mono_downmix() {
     return true;
 }
 
+bool test_vocal_subtractor_streaming_parity_and_leading_silence() {
+    // 2.5 seconds at 48kHz with leading 0.25s silence (12,000 samples > 4,096) in chunk 0
+    // followed by a delayed vocal + instrumental mix.
+    const size_t total = 120000u;
+    std::vector<float> vocal(total, 0.0f);
+    std::vector<float> mix(total, 0.0f);
+    constexpr double kTwoPi = 6.28318530717958647692;
+    const double delay = 3.5;
+
+    for (size_t i = 0; i < total; ++i) {
+        const double t = static_cast<double>(i) / 48000.0;
+        const float inst = 0.20f * static_cast<float>(std::sin(kTwoPi * 220.0 * t));
+        float v = 0.0f;
+        float v_delayed = 0.0f;
+        if (i >= 12000u) {
+            v = 0.35f * static_cast<float>(std::sin(kTwoPi * 440.0 * t) + 0.4 * std::sin(kTwoPi * 880.0 * t));
+        }
+        const double td = (static_cast<double>(i) - delay) / 48000.0;
+        if (static_cast<double>(i) - delay >= 12000.0) {
+            v_delayed = 0.35f * static_cast<float>(std::sin(kTwoPi * 440.0 * td) + 0.4 * std::sin(kTwoPi * 880.0 * td));
+        }
+        vocal[i] = v;
+        mix[i] = inst + 0.9f * v_delayed;
+    }
+
+    VocalSubtractor s_full;
+    std::vector<float> full_out;
+    s_full.process_full(mix.data(), vocal.data(), total, full_out);
+
+    VocalSubtractor s_stream;
+    std::vector<float> stream_out;
+    stream_out.reserve(total);
+    const bool ok = s_stream.process_streaming(mix.data(), vocal.data(), total,
+        [&](const float* chunk, size_t len) -> bool {
+            stream_out.insert(stream_out.end(), chunk, chunk + len);
+            return true;
+        });
+    if (!ok || stream_out.size() != full_out.size()) {
+        std::cerr << "Streaming parity size mismatch\n";
+        return false;
+    }
+    float max_diff = 0.0f;
+    for (size_t i = 0; i < total; ++i) {
+        max_diff = std::max(max_diff, std::fabs(full_out[i] - stream_out[i]));
+    }
+    if (max_diff >= 1e-6f) {
+        std::cerr << "Streaming vs full max_diff=" << max_diff << " >= 1e-6\n";
+        return false;
+    }
+
+    // Verify vocal cancellation succeeded in chunk 0 despite 12,000 samples of leading silence.
+    double err_e = 0.0;
+    double ref_e = 0.0;
+    for (size_t i = 16000u; i < 44000u; ++i) {
+        const double t = static_cast<double>(i) / 48000.0;
+        const double inst = 0.20 * std::sin(kTwoPi * 220.0 * t);
+        const double diff = static_cast<double>(full_out[i]) - inst;
+        err_e += diff * diff;
+        ref_e += inst * inst;
+    }
+    const double snr_db = 10.0 * std::log10(ref_e / std::max(err_e, 1e-12));
+    if (snr_db < 15.0) {
+        std::cerr << "Leading-silence max-energy delay estimation failed: snr_db=" << snr_db << "\n";
+        return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -841,6 +909,7 @@ int main(int argc, char** argv) {
         {"test_tsan_spsc_and_parallel_extractor", test_tsan_spsc_and_parallel_extractor},
         {"test_ref_features_v2_golden_roundtrip", test_ref_features_v2_golden_roundtrip},
         {"test_correlation_mono_downmix", test_correlation_mono_downmix},
+        {"test_vocal_subtractor_streaming_parity_and_leading_silence", test_vocal_subtractor_streaming_parity_and_leading_silence},
     };
 
     const std::string filter = (argc >= 2) ? argv[1] : "";

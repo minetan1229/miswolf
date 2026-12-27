@@ -797,4 +797,63 @@ class RuleCatalogAndSuppressionTest {
         assertTrue(highVarSummary.priorityIssues.any { it.ruleId == "RHY_HIGH_VARIANCE" })
         assertAllMessageParamsValid(highVarSummary)
     }
+    @Test
+    fun singlePhraseStrainFailureDoesNotStripRecurringFalsettoPush() {
+        val frameCount = 600
+        val phrases = listOf(
+            PhraseBoundary(0, 100),
+            PhraseBoundary(100, 200),
+            PhraseBoundary(200, 300),
+            PhraseBoundary(300, 400),
+            PhraseBoundary(400, 500),
+            PhraseBoundary(500, 600),
+        )
+        // Uncalibrated falsetto fallback (includeFalsetto = false) where VOC_STRAIN_HIGH (>= p75)
+        // and VOC_FALSETTO_PUSH (>= p85 with dropout + MAD > 45c) genuinely overlap!
+        // Phrases 0..3: mid-range (MIDI 56) -> p75 < 73, p85 < 73
+        // Phrase 4 (400..500): high (MIDI 73), jitter 4.5 (triggers VOC_STRAIN_HIGH on 1/2 high phrases -> fails repeat gate),
+        //                      AND dropout (frames 440..448 unvoiced) + MAD > 45c + low CPP -> triggers VOC_FALSETTO_PUSH
+        // Phrase 5 (500..600): high (MIDI 73), jitter 1.0 (no VOC_STRAIN_HIGH),
+        //                      AND dropout (frames 540..548 unvoiced) + MAD > 45c + low CPP -> triggers VOC_FALSETTO_PUSH
+        // Result: VOC_STRAIN_HIGH has 1 raw match (fails repeat gate); VOC_FALSETTO_PUSH has 2/2 matches -> MUST survive!
+        val user = TestFeatureFixtures.buildFeatures(
+            frameCount = frameCount,
+            sourceType = 3,
+            phrases = phrases,
+            defaultF0 = 56.0f,
+            defaultCpp = 14.0f,
+            perFrame = { f, soa, flags, n ->
+                if (f in 400 until 600) {
+                    val isDropoutGap = (f in 440 until 448) || (f in 540 until 548)
+                    if (isDropoutGap) {
+                        flags[f] = 0
+                        TestFeatureFixtures.setCh(soa, n, MwChannel.F0_MIDI, f, 0.0f)
+                        TestFeatureFixtures.setCh(soa, n, MwChannel.VOICED_MASK, f, 0.0f)
+                    } else {
+                        flags[f] = (MwFrameFlags.FLAG_VOICED or MwFrameFlags.FLAG_JITTER_SHIMMER_VALID).toByte()
+                        val offset = if ((f / 2) % 2 == 0) 0.65f else -0.65f
+                        TestFeatureFixtures.setCh(soa, n, MwChannel.F0_MIDI, f, 73.0f + offset)
+                        TestFeatureFixtures.setCh(soa, n, MwChannel.JITTER_PCT, f, if (f < 500) 4.5f else 1.0f)
+                        TestFeatureFixtures.setCh(soa, n, MwChannel.SHIMMER_PCT, f, if (f < 500) 4.0f else 1.0f)
+                        TestFeatureFixtures.setCh(soa, n, MwChannel.CPP_DB, f, 7.0f)
+                    }
+                }
+            },
+        )
+        val summary = engine.diagnose(
+            DiagnosisInput(
+                takeId = "post_gate_mutual_excl",
+                createdAtUtc = "2026-12-27T00:00:00Z",
+                userFeatures = user,
+                tier0Input = TestFeatureFixtures.defaultTier0(voicedDurationMs = 5000L),
+                calibration = TestFeatureFixtures.defaultCalibration(includeFalsetto = false),
+            ),
+        )
+        assertFalse(summary.priorityIssues.any { it.ruleId == "VOC_STRAIN_HIGH" })
+        assertTrue(
+            "VOC_FALSETTO_PUSH must survive when single-phrase VOC_STRAIN_HIGH failed repeat gate",
+            summary.priorityIssues.any { it.ruleId == "VOC_FALSETTO_PUSH" },
+        )
+        assertAllMessageParamsValid(summary)
+    }
 }

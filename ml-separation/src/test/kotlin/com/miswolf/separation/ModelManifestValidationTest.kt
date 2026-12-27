@@ -326,37 +326,22 @@ class ModelManifestValidationTest {
             assertTrue(ModelFileVerifier.verifyFileIntegrity(modelFile, expectedSha))
             assertFalse(ModelFileVerifier.verifyFileIntegrity(modelFile, "0".repeat(64)))
 
-            // Cache hit ONLY when size, lastModified, AND cachedSha256 all match expectedSha
-            assertTrue(
-                ModelFileVerifier.verifyFileIntegrity(
-                    file = modelFile,
-                    expectedSha256 = expectedSha,
-                    cachedSizeBytes = originalSize,
-                    cachedLastModifiedMs = originalModified,
-                    cachedSha256 = expectedSha,
-                ),
-            )
-
-            // Mismatched expectedSha256 MUST NOT bypass cache even when size & lastModified match
+            // Mismatched expectedSha256 is rejected
             assertFalse(
                 ModelFileVerifier.verifyFileIntegrity(
                     file = modelFile,
                     expectedSha256 = "f".repeat(64),
-                    cachedSizeBytes = originalSize,
-                    cachedLastModifiedMs = originalModified,
-                    cachedSha256 = expectedSha,
                 ),
             )
 
-            // File modified (different size) forces SHA-256 recompute and detects mismatch
-            modelFile.writeText("tampered-model-bytes-v2-longer")
+            // Same-size AND same-mtime tampering MUST be detected (no metadata cache bypass)
+            modelFile.writeText("tampered-model-byte-v2")
+            assertEquals(originalSize, modelFile.length())
+            modelFile.setLastModified(originalModified)
             assertFalse(
                 ModelFileVerifier.verifyFileIntegrity(
                     file = modelFile,
                     expectedSha256 = expectedSha,
-                    cachedSizeBytes = originalSize,
-                    cachedLastModifiedMs = originalModified,
-                    cachedSha256 = expectedSha,
                 ),
             )
 
@@ -368,5 +353,44 @@ class ModelManifestValidationTest {
             tempDir.deleteRecursively()
             outsideFile.delete()
         }
+    }
+    @Test
+    fun parseAndValidateManifestJsonRejectsUnknownFieldsAndNonFiniteNumbers() {
+        val unknownFieldJson = """
+            {
+              "schema_version": 1,
+              "model_id": "umxhq_vocals_v1",
+              "source_type": 1,
+              "license": "MIT",
+              "sample_rate": 44100,
+              "chunk_samples": 264600,
+              "overlap_samples": 44100,
+              "min_ram_gb": 4,
+              "sha256": "$validSha",
+              "nuance_pitch_conf_threshold": 0.75,
+              "unexpected_extra_key": true
+            }
+        """.trimIndent()
+        val (parsedUnknown, resUnknown) = ModelManifestValidator.parseAndValidateManifestJson(unknownFieldJson)
+        assertEquals(null, parsedUnknown)
+        assertInvalid(resUnknown, SeparationStatus.ERR_FORMAT_CORRUPT)
+
+        val nanJson = """
+            {
+              "schema_version": 1,
+              "model_id": "umxhq_vocals_v1",
+              "source_type": 1,
+              "license": "MIT",
+              "sample_rate": 44100,
+              "chunk_samples": 264600,
+              "overlap_samples": 44100,
+              "min_ram_gb": 4,
+              "sha256": "$validSha",
+              "nuance_pitch_conf_threshold": NaN
+            }
+        """.trimIndent()
+        val (parsedNan, resNan) = ModelManifestValidator.parseAndValidateManifestJson(nanJson)
+        assertEquals(null, parsedNan)
+        assertInvalid(resNan, SeparationStatus.ERR_FORMAT_CORRUPT)
     }
 }

@@ -197,6 +197,9 @@ object RefFeaturesBinaryParser {
         if (!tuningOffsetCent.isFinite()) {
             return BinaryParseResult.Failure(MwStatus.ERR_NON_FINITE_DETECTED, "Non-finite tuning_offset_cent")
         }
+        if (sourceType == 3 && (globalValidFlags and 0x1L) != 0L) {
+            return BinaryParseResult.Failure(MwStatus.ERR_FORMAT_CORRUPT, "User take cannot set tuning-estimated global flag")
+        }
         if (tuningOffsetCent < -50.0f || tuningOffsetCent > 50.0f ||
             (sourceType == 3 && tuningOffsetCent != 0.0f)
         ) {
@@ -250,8 +253,27 @@ object RefFeaturesBinaryParser {
         val flagsBase = s1Off.toInt()
         for (f in 0 until frameCount) {
             val b = reader.getByte(flagsBase + f)
-            if ((b.toInt() and MwFrameFlags.FLAG_RESERVED_MASK) != 0) {
+            val fi = b.toInt() and 0xFF
+            if ((fi and MwFrameFlags.FLAG_RESERVED_MASK) != 0) {
                 return BinaryParseResult.Failure(MwStatus.ERR_FORMAT_CORRUPT, "Reserved frame_flags bit set")
+            }
+            val voiced = (fi and MwFrameFlags.FLAG_VOICED) != 0
+            val clean = (fi and (MwFrameFlags.FLAG_CLIPPED or MwFrameFlags.FLAG_DISCONTINUITY)) == 0
+            if ((fi and MwFrameFlags.FLAG_H1_H2_VALID) != 0) {
+                if (sourceType != 3 || !voiced || !clean) {
+                    return BinaryParseResult.Failure(
+                        MwStatus.ERR_FORMAT_CORRUPT,
+                        "FLAG_H1_H2_VALID requires user take, voiced, and clean frame",
+                    )
+                }
+            }
+            if ((fi and MwFrameFlags.FLAG_JITTER_SHIMMER_VALID) != 0) {
+                if (!voiced || !clean) {
+                    return BinaryParseResult.Failure(
+                        MwStatus.ERR_FORMAT_CORRUPT,
+                        "FLAG_JITTER_SHIMMER_VALID requires voiced and clean frame",
+                    )
+                }
             }
             frameFlags[f] = b
         }
@@ -300,7 +322,7 @@ object RefFeaturesBinaryParser {
             if (!med.isFinite() || !conf.isFinite()) {
                 return BinaryParseResult.Failure(MwStatus.ERR_NON_FINITE_DETECTED, "Non-finite guide note")
             }
-            if (st >= en || en > frameCount || targetQ !in 36..96 || (flags and 0x1.inv()) != 0 ||
+            if (st < 0 || st >= en || en > frameCount || targetQ !in 36..96 || (flags and 0x1.inv()) != 0 ||
                 med < 36.0f || med > 96.0f || conf < 0.0f || conf > 1.0f
             ) {
                 return BinaryParseResult.Failure(MwStatus.ERR_FORMAT_CORRUPT, "Invalid guide note")
@@ -311,6 +333,9 @@ object RefFeaturesBinaryParser {
 
         val vibratoSpans = ArrayList<VibratoSpan>(s4Cnt.toInt())
         p = s4Off.toInt()
+        var prevVibNoteIdx = -1
+        var prevVibStart = -1
+        var prevVibEnd = -1
         for (i in 0 until s4Cnt.toInt()) {
             val noteIdx = reader.getU32Le(p).toInt()
             val st = reader.getU32Le(p + 4).toInt()
@@ -320,17 +345,33 @@ object RefFeaturesBinaryParser {
             if (!rate.isFinite() || !ext.isFinite()) {
                 return BinaryParseResult.Failure(MwStatus.ERR_NON_FINITE_DETECTED, "Non-finite vibrato span")
             }
-            if (noteIdx < 0 || noteIdx >= guideNotes.size || st >= en || en > frameCount ||
+            if (noteIdx < 0 || noteIdx >= guideNotes.size || st < 0 || st >= en || en > frameCount ||
                 rate < 4.5f || rate > 7.5f || ext < 20.0f || ext > 120.0f
             ) {
                 return BinaryParseResult.Failure(MwStatus.ERR_FORMAT_CORRUPT, "Invalid vibrato span")
             }
+            val note = guideNotes[noteIdx]
+            if (st < note.startFrame || en > note.endFrame) {
+                return BinaryParseResult.Failure(MwStatus.ERR_FORMAT_CORRUPT, "Vibrato span outside guide note bounds")
+            }
+            if (i > 0) {
+                if (noteIdx < prevVibNoteIdx ||
+                    (noteIdx == prevVibNoteIdx && st < prevVibEnd)
+                ) {
+                    return BinaryParseResult.Failure(MwStatus.ERR_FORMAT_CORRUPT, "Unsorted or overlapping vibrato spans")
+                }
+            }
+            prevVibNoteIdx = noteIdx
+            prevVibStart = st
+            prevVibEnd = en
             vibratoSpans.add(VibratoSpan(noteIdx, st, en, rate, ext))
             p += 20
         }
 
         val scoopSpans = ArrayList<ScoopSpan>(s5Cnt.toInt())
         p = s5Off.toInt()
+        var prevScoopNoteIdx = -1
+        var prevScoopStart = -1
         for (i in 0 until s5Cnt.toInt()) {
             val noteIdx = reader.getU32Le(p).toInt()
             val st = reader.getU32Le(p + 4).toInt()
@@ -339,11 +380,21 @@ object RefFeaturesBinaryParser {
             if (!depth.isFinite()) {
                 return BinaryParseResult.Failure(MwStatus.ERR_NON_FINITE_DETECTED, "Non-finite scoop span")
             }
-            if (noteIdx < 0 || noteIdx >= guideNotes.size || st >= en || en > frameCount ||
+            if (noteIdx < 0 || noteIdx >= guideNotes.size || st < 0 || st >= en || en > frameCount ||
                 depth < -300.0f || depth > -80.0f
             ) {
                 return BinaryParseResult.Failure(MwStatus.ERR_FORMAT_CORRUPT, "Invalid scoop span")
             }
+            val note = guideNotes[noteIdx]
+            // Scoop onset may begin up to 22 frames before note.startFrame (rising onset) but must end inside note.
+            if (en <= note.startFrame || en > note.endFrame || st.toLong() + 22L < note.startFrame.toLong()) {
+                return BinaryParseResult.Failure(MwStatus.ERR_FORMAT_CORRUPT, "Scoop span outside guide note bounds")
+            }
+            if (i > 0 && noteIdx <= prevScoopNoteIdx) {
+                return BinaryParseResult.Failure(MwStatus.ERR_FORMAT_CORRUPT, "Unsorted or duplicate-note scoop spans")
+            }
+            prevScoopNoteIdx = noteIdx
+            prevScoopStart = st
             scoopSpans.add(ScoopSpan(noteIdx, st, en, depth))
             p += 16
         }

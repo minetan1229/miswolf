@@ -5,12 +5,14 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 
 namespace miswolf {
 
@@ -266,17 +268,89 @@ MwStatus read_downmix_and_resample_44k_to_48k(const std::string& path_44k,
     return MW_OK;
 }
 
+MwStatus write_float_stream_as_i16_atomic(
+    const std::string& out_path,
+    bool apply_limiter,
+    const std::function<MwStatus(const std::function<MwStatus(const float*, size_t)>&)>& producer) {
+    if (out_path.empty() || !producer) {
+        return MW_ERR_INVALID_ARG;
+    }
+    std::string tmp_path = out_path + ".tmp.XXXXXX";
+    const int raw_fd = ::mkstemp(tmp_path.data());
+    if (raw_fd < 0) {
+        return (errno == ENOSPC || errno == EDQUOT) ? MW_ERR_DISK_FULL : MW_ERR_IO_FAILED;
+    }
+    struct TempFileGuard {
+        std::string path;
+        bool committed = false;
+        ~TempFileGuard() noexcept {
+            if (!committed && !path.empty()) {
+                ::unlink(path.c_str());
+            }
+        }
+    } tmp_guard{tmp_path, false};
+
+    UniqueFd fd(raw_fd);
+    (void)::fcntl(fd.get(), F_SETFD, FD_CLOEXEC);
+    if (::fchmod(fd.get(), 0600) != 0) {
+        fd.reset(-1);
+        return MW_ERR_IO_FAILED;
+    }
+
+    std::vector<int16_t> chunk_i16(16384u);
+    auto write_chunk = [&](const float* data, size_t count) -> MwStatus {
+        size_t pos = 0u;
+        while (pos < count) {
+            const size_t n = std::min(chunk_i16.size(), count - pos);
+            for (size_t i = 0u; i < n; ++i) {
+                const float x = apply_limiter ? soft_knee_limiter_minus1dbfs(data[pos + i]) : data[pos + i];
+                chunk_i16[i] = clamp_float_to_i16(x);
+            }
+            if (!write_all_fd(fd.get(),
+                              reinterpret_cast<const uint8_t*>(chunk_i16.data()),
+                              n * sizeof(int16_t))) {
+                const int err = errno;
+                return (err == ENOSPC || err == EDQUOT) ? MW_ERR_DISK_FULL : MW_ERR_IO_FAILED;
+            }
+            pos += n;
+        }
+        return MW_OK;
+    };
+
+    const MwStatus prod_st = producer(write_chunk);
+    if (prod_st != MW_OK) {
+        fd.reset(-1);
+        ::unlink(tmp_path.c_str());
+        return prod_st;
+    }
+    if (::fsync(fd.get()) != 0) {
+        const int err = errno;
+        fd.reset(-1);
+        ::unlink(tmp_path.c_str());
+        return (err == ENOSPC || err == EDQUOT) ? MW_ERR_DISK_FULL : MW_ERR_IO_FAILED;
+    }
+    fd.reset(-1);
+    if (::rename(tmp_path.c_str(), out_path.c_str()) != 0) {
+        const int err = errno;
+        return (err == ENOSPC || err == EDQUOT) ? MW_ERR_DISK_FULL : MW_ERR_IO_FAILED;
+    }
+    tmp_guard.committed = true;
+    fsync_parent_dir(out_path);
+    return MW_OK;
+}
+
 MwStatus write_float_as_i16_atomic(const std::string& out_path,
                                    const std::vector<float>& samples,
                                    bool apply_limiter) {
-    std::vector<int16_t> pcm(samples.size());
-    for (size_t i = 0; i < samples.size(); ++i) {
-        const float x = apply_limiter ? soft_knee_limiter_minus1dbfs(samples[i]) : samples[i];
-        pcm[i] = clamp_float_to_i16(x);
-    }
-    return atomic_write_file(out_path,
-                             reinterpret_cast<const uint8_t*>(pcm.data()),
-                             pcm.size() * sizeof(int16_t));
+    return write_float_stream_as_i16_atomic(
+        out_path,
+        apply_limiter,
+        [&](const std::function<MwStatus(const float*, size_t)>& emit) -> MwStatus {
+            if (samples.empty()) {
+                return MW_OK;
+            }
+            return emit(samples.data(), samples.size());
+        });
 }
 
 }  // namespace
@@ -508,6 +582,7 @@ MwStatus finalize_separated_stems(uint64_t job_id,
     }
     lease.progress_pct->store(35, std::memory_order_release);
 
+    const size_t vocal_total_samples = vocal_48k.size();
     const std::string ref_vocal_out = out_dir_path + "/ref_vocal.pcm";
     st = write_float_as_i16_atomic(ref_vocal_out, vocal_48k, false);
     if (st != MW_OK) {
@@ -517,6 +592,8 @@ MwStatus finalize_separated_stems(uint64_t job_id,
 
     const std::string inst_out = out_dir_path + "/inst.pcm";
     if (!no_vocals_44k_path.empty()) {
+        // Release vocal_48k immediately before allocating no_vocals_48k to halve peak RSS.
+        std::vector<float>().swap(vocal_48k);
         std::vector<float> no_vocals_48k;
         st = read_downmix_and_resample_44k_to_48k(
             no_vocals_44k_path, corr_lr, lease.cancel_flag.get(), &no_vocals_48k);
@@ -525,6 +602,7 @@ MwStatus finalize_separated_stems(uint64_t job_id,
         }
         lease.progress_pct->store(85, std::memory_order_release);
         st = write_float_as_i16_atomic(inst_out, no_vocals_48k, true);
+        std::vector<float>().swap(no_vocals_48k);
         if (st != MW_OK) {
             return st;
         }
@@ -539,17 +617,39 @@ MwStatus finalize_separated_stems(uint64_t job_id,
             return MW_ERR_CANCELLED;
         }
         const size_t common_len = std::min(orig_48k.size(), vocal_48k.size());
-        std::vector<float> inst_48k;
         VocalSubtractor subtractor;
-        subtractor.process_full(orig_48k.data(), vocal_48k.data(), common_len, inst_48k);
+        // Stream subtracted 1-second chunks directly into atomic int16 writer without
+        // allocating a third full-song float buffer (saves ~115MB + ~58MB on 10-min songs).
+        st = write_float_stream_as_i16_atomic(
+            inst_out,
+            false,
+            [&](const std::function<MwStatus(const float*, size_t)>& emit) -> MwStatus {
+                MwStatus stream_st = MW_OK;
+                const bool ok = subtractor.process_streaming(
+                    orig_48k.data(),
+                    vocal_48k.data(),
+                    common_len,
+                    [&](const float* chunk, size_t len) -> bool {
+                        if (lease.cancel_flag->load(std::memory_order_acquire)) {
+                            stream_st = MW_ERR_CANCELLED;
+                            return false;
+                        }
+                        stream_st = emit(chunk, len);
+                        return stream_st == MW_OK;
+                    });
+                return ok ? MW_OK : (stream_st != MW_OK ? stream_st : MW_ERR_IO_FAILED);
+            });
+        std::vector<float>().swap(orig_48k);
+        std::vector<float>().swap(vocal_48k);
         lease.progress_pct->store(85, std::memory_order_release);
-        st = write_float_as_i16_atomic(inst_out, inst_48k, false);
         if (st != MW_OK) {
             return st;
         }
+    } else {
+        std::vector<float>().swap(vocal_48k);
     }
 
-    *out_total_samples_48k = static_cast<int64_t>(vocal_48k.size());
+    *out_total_samples_48k = static_cast<int64_t>(vocal_total_samples);
     lease.finish(true);
     return MW_OK;
 }

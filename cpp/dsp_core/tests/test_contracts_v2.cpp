@@ -218,6 +218,47 @@ void test_negative_corrupt_cases() {
         size_t w = 0;
         EXPECT_EQ(serialize_ref_features_v2(base, tiny.data(), tiny.size(), &w, true), MW_ERR_BUFFER_TOO_SMALL);
     }
+
+    // 9. P3-2: Vibrato span outside guide note bounds rejected
+    {
+        auto bad = base;
+        if (!bad.guide_notes.empty()) {
+            const auto& g = bad.guide_notes[0];
+            bad.vibrato_spans.clear();
+            bad.vibrato_spans.push_back(MwVibratoSpan{0u, g.start_frame, g.end_frame + 1u, 5.5f, 40.0f});
+            std::vector<uint8_t> tmp(65536, 0u);
+            size_t w = 0;
+            EXPECT_EQ(serialize_ref_features_v2(bad, tmp.data(), tmp.size(), &w, true), MW_ERR_FORMAT_CORRUPT);
+        }
+    }
+
+    // 10. P3-2: Unsorted/overlapping vibrato spans rejected
+    {
+        auto bad = base;
+        if (!bad.guide_notes.empty() && bad.guide_notes[0].end_frame - bad.guide_notes[0].start_frame >= 4u) {
+            const auto& g = bad.guide_notes[0];
+            bad.vibrato_spans.clear();
+            bad.vibrato_spans.push_back(MwVibratoSpan{0u, g.start_frame + 1u, g.start_frame + 3u, 5.5f, 40.0f});
+            bad.vibrato_spans.push_back(MwVibratoSpan{0u, g.start_frame + 2u, g.start_frame + 4u, 5.5f, 40.0f});
+            std::vector<uint8_t> tmp(65536, 0u);
+            size_t w = 0;
+            EXPECT_EQ(serialize_ref_features_v2(bad, tmp.data(), tmp.size(), &w, true), MW_ERR_FORMAT_CORRUPT);
+        }
+    }
+
+    // 11. P3-2: Duplicate-note scoop spans rejected
+    {
+        auto bad = base;
+        if (!bad.guide_notes.empty() && bad.guide_notes[0].end_frame - bad.guide_notes[0].start_frame >= 4u) {
+            const auto& g = bad.guide_notes[0];
+            bad.scoop_spans.clear();
+            bad.scoop_spans.push_back(MwScoopSpan{0u, g.start_frame, g.start_frame + 2u, -120.0f});
+            bad.scoop_spans.push_back(MwScoopSpan{0u, g.start_frame + 2u, g.start_frame + 4u, -120.0f});
+            std::vector<uint8_t> tmp(65536, 0u);
+            size_t w = 0;
+            EXPECT_EQ(serialize_ref_features_v2(bad, tmp.data(), tmp.size(), &w, true), MW_ERR_FORMAT_CORRUPT);
+        }
+    }
 }
 
 }  // namespace

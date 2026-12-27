@@ -39,6 +39,7 @@ set(MISWOLF_DSP_TESTS
     test_tsan_spsc_and_parallel_extractor
     test_ref_features_v2_golden_roundtrip
     test_correlation_mono_downmix
+    test_vocal_subtractor_streaming_parity_and_leading_silence
 )
 
 foreach(test_name IN LISTS MISWOLF_DSP_TESTS)

@@ -1,10 +1,14 @@
 package com.miswolf.separation
 
+import com.miswolf.domain.contracts.ContractJson
 import com.miswolf.domain.contracts.ModelLicense
 import com.miswolf.domain.contracts.ModelManifestDto
+import kotlinx.serialization.SerializationException
 import java.io.File
 import java.io.FileInputStream
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.security.MessageDigest
 
 object SeparationStatus {
@@ -150,6 +154,40 @@ object ModelManifestValidator {
         return ModelValidationResult.Valid
     }
 
+    /**
+     * Strictly parses a raw JSON manifest string (rejecting unknown fields and non-finite
+     * NaN/Infinity literals via [ContractJson.strict]) and validates all manifest fields.
+     */
+    private const val MAX_MANIFEST_JSON_CHARS = 64 * 1024
+
+    fun parseAndValidateManifestJson(rawJson: String): Pair<ModelManifestDto?, ModelValidationResult> {
+        if (rawJson.length > MAX_MANIFEST_JSON_CHARS) {
+            return null to ModelValidationResult.Invalid(
+                SeparationStatus.ERR_FORMAT_CORRUPT,
+                "Manifest JSON exceeds maximum allowed size ($MAX_MANIFEST_JSON_CHARS chars)",
+            )
+        }
+        val manifest = try {
+            ContractJson.strict.decodeFromString<ModelManifestDto>(rawJson)
+        } catch (e: SerializationException) {
+            return null to ModelValidationResult.Invalid(
+                SeparationStatus.ERR_FORMAT_CORRUPT,
+                "Invalid manifest JSON: ${e.message}",
+            )
+        } catch (e: IllegalArgumentException) {
+            return null to ModelValidationResult.Invalid(
+                SeparationStatus.ERR_FORMAT_CORRUPT,
+                "Invalid manifest JSON: ${e.message}",
+            )
+        }
+        val result = validateManifest(manifest)
+        return if (result is ModelValidationResult.Valid) {
+            manifest to result
+        } else {
+            null to result
+        }
+    }
+
     fun validateLicenseString(rawLicense: String): Boolean {
         return rawLicense in LICENSE_WIRE_NAMES.values
     }
@@ -282,8 +320,24 @@ object ModelFileVerifier {
 
     fun isPathWithinRoot(rootDir: File, targetFile: File): Boolean {
         return try {
+            val rawTarget = targetFile.toPath().toAbsolutePath().normalize()
             val rootPath = rootDir.toPath().toRealPath()
-            val targetPath = targetFile.toPath().toRealPath()
+            if (!rawTarget.startsWith(rootPath)) {
+                return false
+            }
+            // Reject any symlink along every path component below rootPath.
+            var cursor = rootPath
+            val rel = rootPath.relativize(rawTarget)
+            for (part in rel) {
+                cursor = cursor.resolve(part)
+                if (Files.isSymbolicLink(cursor)) {
+                    return false
+                }
+            }
+            val targetPath = rawTarget.toRealPath(LinkOption.NOFOLLOW_LINKS)
+            if (!Files.isRegularFile(targetPath, LinkOption.NOFOLLOW_LINKS)) {
+                return false
+            }
             targetPath.startsWith(rootPath)
         } catch (_: Exception) {
             false
@@ -293,7 +347,7 @@ object ModelFileVerifier {
     fun computeSha256Hex(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
         val buffer = ByteArray(STREAM_BUFFER_BYTES)
-        FileInputStream(file).use { input ->
+        Files.newInputStream(file.toPath(), LinkOption.NOFOLLOW_LINKS).use { input ->
             while (true) {
                 val read = input.read(buffer)
                 if (read <= 0) break
@@ -310,27 +364,23 @@ object ModelFileVerifier {
         return String(hex)
     }
 
+    /**
+     * Mandatory full streaming SHA-256 verification.
+     *
+     * Metadata-only cache bypasses (size/mtime) are intentionally prohibited so in-place
+     * same-size / same-mtime tampering is always detected.
+     */
     fun verifyFileIntegrity(
         file: File,
         expectedSha256: String,
-        cachedSizeBytes: Long? = null,
-        cachedLastModifiedMs: Long? = null,
-        cachedSha256: String? = null,
     ): Boolean {
-        if (!file.isFile ||
+        val path = file.toPath()
+        if (Files.isSymbolicLink(path) ||
+            !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) ||
             !SHA256_REGEX.matches(expectedSha256) ||
             expectedSha256 == ModelManifestValidator.PLACEHOLDER_SHA256
         ) {
             return false
-        }
-        val cacheHit = cachedSizeBytes != null &&
-            cachedLastModifiedMs != null &&
-            cachedSha256 != null &&
-            file.length() == cachedSizeBytes &&
-            file.lastModified() == cachedLastModifiedMs &&
-            constantTimeEquals(cachedSha256, expectedSha256)
-        if (cacheHit) {
-            return true
         }
         val actualSha256 = try {
             computeSha256Hex(file)

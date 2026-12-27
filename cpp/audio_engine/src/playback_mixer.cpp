@@ -193,8 +193,12 @@ void PlaybackMixer::close_all() noexcept {
     for (size_t t = 0; t < kNumTracks; ++t) {
         close_track(t);
     }
-    requested_seek_epoch_.store(1, std::memory_order_release);
-    requested_seek_frame_.store(0, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> seek_lock(seek_req_mutex_);
+        requested_seek_frame_ = 0u;
+        requested_seek_epoch_.store(1, std::memory_order_release);
+    }
+    io_applied_seek_frame_.store(0, std::memory_order_release);
     io_applied_seek_epoch_.store(0, std::memory_order_release);
     rt_seek_epoch_.store(0, std::memory_order_release);
     media_frame_pos_.store(0, std::memory_order_release);
@@ -237,8 +241,11 @@ void PlaybackMixer::set_rms_match_enabled(bool enabled) noexcept {
 }
 
 void PlaybackMixer::request_seek(uint64_t target_media_frame) noexcept {
-    requested_seek_frame_.store(target_media_frame, std::memory_order_release);
-    requested_seek_epoch_.fetch_add(1u, std::memory_order_acq_rel);
+    {
+        std::lock_guard<std::mutex> lock(seek_req_mutex_);
+        requested_seek_frame_ = target_media_frame;
+        requested_seek_epoch_.fetch_add(1u, std::memory_order_acq_rel);
+    }
     all_eof_.store(false, std::memory_order_release);
 }
 
@@ -310,6 +317,17 @@ size_t PlaybackMixer::read_source_samples(const TrackSource& src,
         return written;
     }
 
+    static_assert(sizeof(off_t) >= 8, "off_t must be 64-bit (_FILE_OFFSET_BITS=64)");
+    constexpr uint64_t kMaxOffBytes = static_cast<uint64_t>(std::numeric_limits<off_t>::max());
+    const uint64_t read_bytes = static_cast<uint64_t>(to_read) * sizeof(int16_t);
+    if (file_sample_pos > kMaxOffBytes / sizeof(int16_t) ||
+        read_bytes > kMaxOffBytes - (file_sample_pos * sizeof(int16_t))) {
+        io_error_.store(true, std::memory_order_release);
+        if (out_eof != nullptr) {
+            *out_eof = true;
+        }
+        return written;
+    }
     uint8_t* byte_dst = reinterpret_cast<uint8_t*>(dst + written);
     size_t bytes_left = to_read * sizeof(int16_t);
     off_t byte_off = static_cast<off_t>(file_sample_pos * sizeof(int16_t));
@@ -330,7 +348,7 @@ size_t PlaybackMixer::read_source_samples(const TrackSource& src,
             if (errno == EINTR) {
                 continue;
             }
-            const_cast<std::atomic<bool>&>(io_error_).store(true, std::memory_order_release);
+            io_error_.store(true, std::memory_order_release);
             if (out_eof != nullptr) {
                 *out_eof = true;
             }
@@ -370,11 +388,16 @@ void PlaybackMixer::fill_face(size_t track_idx,
 void PlaybackMixer::service_io() noexcept {
     std::lock_guard<std::mutex> lock(io_mutex_);
 
-    const uint64_t req_epoch = requested_seek_epoch_.load(std::memory_order_acquire);
+    uint64_t req_epoch = 0u;
+    uint64_t target_frame = 0u;
+    {
+        std::lock_guard<std::mutex> seek_lock(seek_req_mutex_);
+        req_epoch = requested_seek_epoch_.load(std::memory_order_acquire);
+        target_frame = requested_seek_frame_;
+    }
     const uint64_t cur_io_epoch = io_applied_seek_epoch_.load(std::memory_order_relaxed);
 
     if (req_epoch != cur_io_epoch) {
-        const uint64_t target_frame = requested_seek_frame_.load(std::memory_order_acquire);
         bool all_primed = true;
 
         for (size_t t = 0; t < kNumTracks; ++t) {
@@ -400,6 +423,7 @@ void PlaybackMixer::service_io() noexcept {
         }
 
         if (all_primed) {
+            io_applied_seek_frame_.store(target_frame, std::memory_order_release);
             io_applied_seek_epoch_.store(req_epoch, std::memory_order_release);
         }
         return;
@@ -446,7 +470,7 @@ void PlaybackMixer::trigger_equal_power_xfade_rt() noexcept {
     xfade_pos_ = 0u;
 }
 
-void PlaybackMixer::sync_seek_epoch_rt(uint64_t latest_epoch) noexcept {
+void PlaybackMixer::sync_seek_epoch_rt(uint64_t latest_epoch, const std::array<bool, kNumTracks>& track_open_burst) noexcept {
     if (latest_epoch == 0u || latest_epoch == rt_seek_epoch_.load(std::memory_order_relaxed)) {
         return;
     }
@@ -454,11 +478,11 @@ void PlaybackMixer::sync_seek_epoch_rt(uint64_t latest_epoch) noexcept {
     // Check that every open track has a Ready face with seek_epoch == latest_epoch.
     std::array<size_t, kNumTracks> ready_face{};
     bool all_ready = true;
-    uint64_t synced_frame = requested_seek_frame_.load(std::memory_order_acquire);
+    uint64_t synced_frame = io_applied_seek_frame_.load(std::memory_order_acquire);
 
     for (size_t t = 0; t < kNumTracks; ++t) {
         ready_face[t] = kNumFaces;
-        if (!track_open_atomic_[t].load(std::memory_order_acquire)) {
+        if (!track_open_burst[t]) {
             continue;
         }
         for (size_t f = 0; f < kNumFaces; ++f) {
@@ -511,13 +535,14 @@ void PlaybackMixer::sync_seek_epoch_rt(uint64_t latest_epoch) noexcept {
 }
 
 float PlaybackMixer::read_track_sample_rt(size_t track_idx,
+                                          bool track_open,
                                           uint64_t epoch,
                                           bool* out_underrun,
                                           bool* out_eof) noexcept {
     *out_underrun = false;
     *out_eof = false;
 
-    if (!track_open_atomic_[track_idx].load(std::memory_order_acquire) || track_eof_rt_[track_idx]) {
+    if (!track_open || track_eof_rt_[track_idx]) {
         *out_eof = true;
         return 0.0f;
     }
@@ -583,8 +608,17 @@ void PlaybackMixer::render_stereo_i16(int16_t* stereo_lr, int32_t num_frames) no
         return;
     }
 
+    std::array<bool, kNumTracks> track_open_burst{};
+    bool any_open = false;
+    for (size_t t = 0; t < kNumTracks; ++t) {
+        track_open_burst[t] = track_open_atomic_[t].load(std::memory_order_acquire);
+        if (track_open_burst[t]) {
+            any_open = true;
+        }
+    }
+
     const uint64_t io_epoch = io_applied_seek_epoch_.load(std::memory_order_acquire);
-    sync_seek_epoch_rt(io_epoch);
+    sync_seek_epoch_rt(io_epoch, track_open_burst);
     const uint64_t epoch = rt_seek_epoch_.load(std::memory_order_relaxed);
 
     // Latch atomic controls once per burst and retrigger raised-cosine ramps on change.
@@ -609,13 +643,6 @@ void PlaybackMixer::render_stereo_i16(int16_t* stereo_lr, int32_t num_frames) no
         return;
     }
 
-    bool any_open = false;
-    for (size_t t = 0; t < kNumTracks; ++t) {
-        if (track_open_atomic_[t].load(std::memory_order_acquire)) {
-            any_open = true;
-            break;
-        }
-    }
     if (!any_open) {
         std::memset(stereo_lr, 0, static_cast<size_t>(num_frames) * 2u * sizeof(int16_t));
         all_eof_.store(true, std::memory_order_release);
@@ -652,7 +679,7 @@ void PlaybackMixer::render_stereo_i16(int16_t* stereo_lr, int32_t num_frames) no
         bool any_active_track_ready = false;
 
         for (size_t t = 0; t < kNumTracks; ++t) {
-            s[t] = read_track_sample_rt(t, epoch, &underrun[t], &eof[t]);
+            s[t] = read_track_sample_rt(t, track_open_burst[t], epoch, &underrun[t], &eof[t]);
             if (!eof[t]) {
                 sample_all_eof = false;
                 if (!underrun[t]) {

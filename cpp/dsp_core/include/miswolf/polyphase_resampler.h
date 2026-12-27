@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <vector>
 #include "miswolf/radix2_fft.h"
 
@@ -79,6 +80,13 @@ public:
 
     // Subtract vocal from full mix (both 48kHz mono, equal length) into inst_out with -1 dBFS limiter.
     void process_full(const float* mix, const float* vocal, size_t total_samples, std::vector<float>& inst_out);
+
+    // Streaming chunk subtraction producing bit-identical output to process_full without full-song inst_out buffer.
+    // sink(chunk_data, chunk_len) returns false to abort early (e.g. cancellation or I/O error).
+    bool process_streaming(const float* mix,
+                           const float* vocal,
+                           size_t total_samples,
+                           const std::function<bool(const float*, size_t)>& sink);
 
 private:
     float estimate_fractional_delay(const float* mix, const float* vocal, size_t len) noexcept;

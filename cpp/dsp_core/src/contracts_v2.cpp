@@ -194,7 +194,8 @@ MwStatus validate_features_content(const ExtractedFeaturesNative& feat) noexcept
         }
     }
     const uint32_t note_count = static_cast<uint32_t>(feat.guide_notes.size());
-    for (const auto& v : feat.vibrato_spans) {
+    for (size_t i = 0; i < feat.vibrato_spans.size(); ++i) {
+        const auto& v = feat.vibrato_spans[i];
         if (v.note_index >= note_count || v.start_frame >= v.end_frame || v.end_frame > feat.frame_count) {
             return MW_ERR_FORMAT_CORRUPT;
         }
@@ -204,8 +205,20 @@ MwStatus validate_features_content(const ExtractedFeaturesNative& feat) noexcept
         if (v.rate_hz < 4.5f || v.rate_hz > 7.5f || v.extent_cent < 20.0f || v.extent_cent > 120.0f) {
             return MW_ERR_FORMAT_CORRUPT;
         }
+        const auto& g = feat.guide_notes[v.note_index];
+        if (v.start_frame < g.start_frame || v.end_frame > g.end_frame) {
+            return MW_ERR_FORMAT_CORRUPT;
+        }
+        if (i > 0u) {
+            const auto& prev = feat.vibrato_spans[i - 1u];
+            if (v.note_index < prev.note_index ||
+                (v.note_index == prev.note_index && v.start_frame < prev.end_frame)) {
+                return MW_ERR_FORMAT_CORRUPT;
+            }
+        }
     }
-    for (const auto& s : feat.scoop_spans) {
+    for (size_t i = 0; i < feat.scoop_spans.size(); ++i) {
+        const auto& s = feat.scoop_spans[i];
         if (s.note_index >= note_count || s.start_frame >= s.end_frame || s.end_frame > feat.frame_count) {
             return MW_ERR_FORMAT_CORRUPT;
         }
@@ -214,6 +227,17 @@ MwStatus validate_features_content(const ExtractedFeaturesNative& feat) noexcept
         }
         if (s.depth_cent < -300.0f || s.depth_cent > -80.0f) {
             return MW_ERR_FORMAT_CORRUPT;
+        }
+        const auto& g = feat.guide_notes[s.note_index];
+        if (s.end_frame <= g.start_frame || s.end_frame > g.end_frame ||
+            static_cast<uint64_t>(s.start_frame) + 22u < static_cast<uint64_t>(g.start_frame)) {
+            return MW_ERR_FORMAT_CORRUPT;
+        }
+        if (i > 0u) {
+            const auto& prev = feat.scoop_spans[i - 1u];
+            if (s.note_index <= prev.note_index) {
+                return MW_ERR_FORMAT_CORRUPT;
+            }
         }
     }
     return MW_OK;
