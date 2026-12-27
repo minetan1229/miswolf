@@ -12,14 +12,14 @@
     <path
         android:strokeColor="#1C2B33"
         android:strokeWidth="1.5"
-        android:strokeAlpha="0.35"
+        android:strokeAlpha="0.56"
         android:pathData="M24,116H296" />
     <!-- Vertical divider marking rest transition -->
     <path
         android:strokeColor="#1C2B33"
         android:strokeWidth="1.5"
         android:strokeLineCap="round"
-        android:strokeAlpha="0.5"
+        android:strokeAlpha="0.68"
         android:pathData="M156,36V144" />
     <!-- Tension peak waveform (alert #B42318) -->
     <path

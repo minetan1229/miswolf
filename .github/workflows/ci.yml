@@ -9,6 +9,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   native-ctest-matrix:
     runs-on: ubuntu-latest
@@ -49,8 +52,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.11.1
-      - name: Run pure JVM unit tests (:core-domain, :ml-separation)
-        run: gradle :core-domain:test :ml-separation:test --stacktrace
+      - name: Run JVM unit tests (:core-domain, :ml-separation, :app excluding Roborazzi)
+        run: gradle :core-domain:test :ml-separation:test :app:testDebugUnitTest -PexcludeRoborazzi=true --stacktrace
 
   static-lint-guardrails:
     runs-on: ubuntu-latest
@@ -66,6 +69,8 @@ jobs:
           gradle-version: 8.11.1
       - name: Run static UI & copy guardrails
         run: python3 scripts/ci/check_static_guardrails.py
+      - name: Run A11y, WCAG AA & CVD guardrails
+        run: python3 scripts/ci/check_a11y_and_cvd.py
       - name: Run detekt
         run: gradle detekt --stacktrace
 
@@ -113,6 +118,7 @@ jobs:
       - name: Verify 16KB ELF alignment & zipalign
         run: |
           APK=$(find dist -name "*.apk" | head -n 1)
+          test -n "$APK"
           bash scripts/ci/check_16kb_alignment.sh "$APK"
 
   roborazzi-visual-regression:
@@ -127,5 +133,13 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.11.1
+      - name: Install pinned CJK fonts for deterministic snapshots
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk && fc-cache -fv
       - name: Run Roborazzi verification
         run: gradle :app:verifyRoborazziDebug --stacktrace
+      - name: Upload Roborazzi failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: roborazzi-diffs
+          path: app/build/outputs/roborazzi/**

@@ -69,6 +69,11 @@ android {
     testOptions {
         unitTests {
             isIncludeAndroidResources = true
+            all {
+                if (project.hasProperty("excludeRoborazzi")) {
+                    it.exclude("**/MiswolfRoborazziTest.class")
+                }
+            }
         }
     }
 }

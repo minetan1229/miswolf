@@ -39,7 +39,7 @@
     <!-- Consistent pocket offset guides (consistent +12px laid-back pocket) -->
     <path
         android:fillColor="#FBBF24"
-        android:fillAlpha="0.28"
+        android:fillAlpha="0.48"
         android:pathData="M56,108H74V136H56Z M128,108H146V136H128Z M200,108H218V136H200Z M272,108H290V136H272Z" />
     <!-- Consistent pocket hit dots (karaoke-hit gold) -->
     <path
