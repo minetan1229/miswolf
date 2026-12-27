@@ -17,7 +17,7 @@ detekt {
         files(
             "$rootDir/core-domain/src/main/kotlin",
             "$rootDir/ml-separation/src/main/kotlin",
-            "$rootDir/app/src/main/java"
+            "$rootDir/app/src/main/kotlin"
         )
     )
 }

@@ -58,4 +58,4 @@ Version: `1.2.0` (Detailed Design v1.1.0 Frozen)
 ## M4: 実機ハードニング・OSS 公開準備
 - [x] M4-01: 複数実機向けエンドツーエンド結合・熱スロットリング・アクセシビリティ／色覚シミュレーション検証基盤の整備（`M401EndToEndHardeningTest` 4GB/6GB+ RAM・有線/BT 遅延・サーマル 60s/45s/45s ヒステリシス・ActiveTakeLease・Solo/Karaoke LRU 退避後 Growth 生存、`check_a11y_and_cvd.py` WCAG 2.1 AA・Machado 2009 CVD 3型・sRGB アルファ合成図解コントラスト・`48dp` トークン検査、`MiswolfRoborazziTest` 全5画面＋シート/モーダル/ミニバー `1.0x/1.3x` 拡充、`ci.yml` `:app:testDebugUnitTest`＆`fonts-noto-cjk` 配線、`docs/verification/M4-01_device_hardening_checklist.md` 実機検証手順書）（5パネル独立監査＋全 Must-Fix 解消済；実機ハードウェア最終サインオフは物理端末接続後に実施）。
   - 検証基準: 純粋 Kotlin JVM テスト 11スイート 97/97 PASS（`M401EndToEndHardeningTest` 6/6＋既存 91/91）・C++ `ctest` 20/20 PASS・`check_a11y_and_cvd.py` PASS・`check_static_guardrails.py` 0違反・`check_licenses.py` PASS。
-- [ ] M4-02: `CONTRIBUTING.md`・`THIRD_PARTY_NOTICES` 整備と v0.1.0 タグ公開。
+- [x] M4-02: `CONTRIBUTING.md`・`THIRD_PARTY_NOTICES.md`・`CHANGELOG.md`・`README.md` 整備、`versionName = "0.1.0"` 更新、`build.gradle.kts` `detekt` ソースパス修正、`check_licenses.py` TOML 全座標整合検査＆`bsd-3`/`bsd-2`/`xiph` 禁止追加、`ci.yml` タグトリガ追加、およびローカル注釈付きタグ `v0.1.0` 作成（5パネル独立監査＋全 Must-Fix 解消済；リモート push は VM ポリシー制限のため未実施）。
