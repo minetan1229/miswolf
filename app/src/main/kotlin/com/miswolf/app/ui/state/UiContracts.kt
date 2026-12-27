@@ -91,6 +91,7 @@ data class HomeUiState(
 
 sealed interface HomeUiEvent {
     data object ClickQuickStartSolo : HomeUiEvent
+    data object ClickOpenKaraokeTab : HomeUiEvent
     data class ClickSong(val songId: String) : HomeUiEvent
     data class ClickLastTake(
         val takeId: String,
@@ -106,14 +107,27 @@ sealed interface HomeUiEvent {
 // Karaoke
 // -----------------------------------------------------------------------------
 
+data class InstalledModelSummary(
+    val modelId: String,
+    val sourceType: Int,
+)
+
 data class KaraokeUiState(
     val songs: List<SongListItem> = emptyList(),
+    val installedModels: List<InstalledModelSummary> = emptyList(),
+    val isImportingModel: Boolean = false,
     val importError: String? = null,
     val separationBanner: SeparationBannerState? = null,
-)
+) {
+    val hasAvailableModel: Boolean
+        get() = installedModels.isNotEmpty()
+}
 
 sealed interface KaraokeUiEvent {
     data object ClickAddSong : KaraokeUiEvent
+    data object ClickImportModel : KaraokeUiEvent
+    data class OnModelManifestSelected(val uri: String) : KaraokeUiEvent
+    data class OnModelOnnxSelected(val uri: String) : KaraokeUiEvent
     data class OnSafUriSelected(val uri: String) : KaraokeUiEvent
     data object DismissImportError : KaraokeUiEvent
     data class ClickSong(val songId: String) : KaraokeUiEvent
@@ -309,6 +323,8 @@ sealed interface UiEffect {
     data object NavigateBack : UiEffect
     data class ShowSnackbar(val message: String) : UiEffect
     data object LaunchSafAudioPicker : UiEffect
+    data object LaunchSafModelManifestPicker : UiEffect
+    data object LaunchSafModelOnnxPicker : UiEffect
     data object ShowDiscardRecordingDialog : UiEffect
 }
 

@@ -1,7 +1,12 @@
 package com.miswolf.app.ui.viewmodel
 
 import android.app.ActivityManager
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.os.IBinder
+import androidx.core.content.ContextCompat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -23,7 +28,22 @@ import com.miswolf.app.diagnosis.TakeAnalysisOutcome
 import com.miswolf.app.diagnosis.TakeAnalysisUseCase
 import com.miswolf.app.diagnostics.DiagnosticRingLogger
 import com.miswolf.app.diagnostics.MessageKeyResolver
+import com.miswolf.app.karaoke.GuideNote as KaraokeGuideNote
 import com.miswolf.app.karaoke.KaraokeGuideTrack
+import com.miswolf.app.separation.AudioSeparationExclusivityCoordinator
+import com.miswolf.app.separation.AudioStartResult
+import com.miswolf.app.separation.InstalledModelInfo
+import com.miswolf.app.separation.ModelImportManager
+import com.miswolf.app.separation.ModelImportResult
+import com.miswolf.app.separation.SeparationForegroundService
+import com.miswolf.app.separation.SeparationJobEvent
+import com.miswolf.app.ui.navigation.KaraokeRoute
+import com.miswolf.app.ui.state.InstalledModelSummary
+import com.miswolf.domain.contracts.BinaryParseResult
+import com.miswolf.domain.contracts.ByteArrayBinaryReader
+import com.miswolf.domain.contracts.ContractJson
+import com.miswolf.domain.contracts.RefFeaturesBinaryParser
+import com.miswolf.domain.contracts.SongMetaDto
 import com.miswolf.app.karaoke.LrcParser
 import com.miswolf.app.karaoke.LrcTrack
 import com.miswolf.app.karaoke.SafAudioMetadata
@@ -226,6 +246,10 @@ class HomeViewModel(
                 _effects.trySend(UiEffect.NavigateTo(SingRoute(mode = SingMode.SOLO)))
             }
 
+            HomeUiEvent.ClickOpenKaraokeTab -> {
+                _effects.trySend(UiEffect.NavigateTo(KaraokeRoute))
+            }
+
             is HomeUiEvent.ClickSong -> {
                 _effects.trySend(
                     UiEffect.NavigateTo(
@@ -291,6 +315,7 @@ class SingViewModel(
     private val controlDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val cleanupScope: CoroutineScope? = null,
     private val calibrationStore: CalibrationProfileStore? = null,
+    private val exclusivityCoordinator: AudioSeparationExclusivityCoordinator? = null,
 ) : ViewModel() {
     constructor(savedStateHandle: SavedStateHandle) : this(
         savedStateHandle = savedStateHandle,
@@ -432,6 +457,45 @@ class SingViewModel(
             if (lrcTrack != null) {
                 activeLrcTrack = lrcTrack
                 lastLyricLine = null
+            }
+
+            val guideTrack = runCatching {
+                val safeSongId = MiswolfStorageLayout.requireSafeSegment(songId, "songId")
+                val refFile = layout.songRefFeaturesFile(safeSongId)
+                if (!refFile.isFile || Files.isSymbolicLink(refFile.toPath())) {
+                    return@runCatching null
+                }
+                val fileLen = refFile.length()
+                if (fileLen <= 0L || fileLen > MAX_REF_FEATURES_BYTES) {
+                    return@runCatching null
+                }
+                val bytes = refFile.readBytes()
+                when (val parsed = RefFeaturesBinaryParser.parse(ByteArrayBinaryReader(bytes), RefFeaturesBinaryParser.SOURCE_MASK_REF, true)) {
+                    is BinaryParseResult.Success -> {
+                        val dto = parsed.features
+                        val guideNotes = dto.guideNotes.map { n ->
+                            KaraokeGuideNote(
+                                startMs = n.startFrame * 10L,
+                                endMs = n.endFrame * 10L,
+                                medianMidi = n.medianMidiF32,
+                            )
+                        }
+                        KaraokeGuideTrack.fromNotes(
+                            notes = guideNotes,
+                            tuningOffsetCent = dto.tuningOffsetCent,
+                        )
+                    }
+                    is BinaryParseResult.Failure -> {
+                        logger.warn(TAG, "Failed to parse ref_features.bin: ${parsed.reason}")
+                        null
+                    }
+                }
+            }.getOrNull()
+            if (guideTrack != null) {
+                withContext(Dispatchers.Main.immediate) {
+                    setGuideTrack(guideTrack)
+                    _uiState.update { it.copy(totalPages = guideTrack.pages.size) }
+                }
             }
         }
     }
@@ -621,10 +685,14 @@ class SingViewModel(
                         scope.launch(NonCancellable + controlDispatcher) {
                             gateway.stopAndFinalize(handle, LongArray(4), FloatArray(6))
                             releaseLeaseSynchronously()
+                            exclusivityCoordinator?.onAudioStopped()
                         }
                     } else {
                         gateway.stopAndFinalize(handle, LongArray(4), FloatArray(6))
                         releaseLeaseSynchronously()
+                        exclusivityCoordinator?.let { coord ->
+                            viewModelScope.launch { coord.onAudioStopped() }
+                        }
                     }
                 } else {
                     releaseLeaseSynchronously()
@@ -663,6 +731,20 @@ class SingViewModel(
         val routeSnapForLoad = activeRouteSnapshot
         controlJob?.cancel()
         controlJob = viewModelScope.launch {
+            val coord = exclusivityCoordinator
+            if (coord != null) {
+                val audioStart = coord.requestStartAudio()
+                if (audioStart is AudioStartResult.BusyPausing) {
+                    withContext(Dispatchers.Main.immediate) {
+                        audioFocusAbandoner?.invoke()
+                        releaseLeaseSynchronously()
+                        _effects.trySend(
+                            UiEffect.ShowSnackbar("音源分離を一時停止中です。完了後に再試行してください"),
+                        )
+                    }
+                    return@launch
+                }
+            }
             val loadedProfile = if (routeSnapForLoad != null && calibrationStore != null) {
                 withContext(Dispatchers.IO) {
                     runCatching { calibrationStore.load(routeSnapForLoad.compositeRouteKey()) }.getOrNull()
@@ -751,6 +833,9 @@ class SingViewModel(
                     activeUserPcmPath = null
                     audioFocusAbandoner?.invoke()
                     releaseLeaseSynchronously()
+                    exclusivityCoordinator?.let { coord ->
+                        (cleanupScope ?: viewModelScope).launch { coord.onAudioStopped() }
+                    }
                     emitEngineError(status)
                     return@withContext
                 }
@@ -813,6 +898,9 @@ class SingViewModel(
                 audioFocusAbandoner?.invoke()
                 releaseLeaseSynchronously()
                 _uiState.update { it.copy(isRecording = false) }
+                exclusivityCoordinator?.let { coord ->
+                    (cleanupScope ?: viewModelScope).launch { coord.onAudioStopped() }
+                }
                 stoppingInProgress.set(false)
                 if (status != MwStatus.OK) {
                     emitEngineError(status)
@@ -855,6 +943,9 @@ class SingViewModel(
                 audioFocusAbandoner?.invoke()
                 releaseLeaseSynchronously()
                 _uiState.update { it.copy(isRecording = false) }
+                exclusivityCoordinator?.let { coord ->
+                    (cleanupScope ?: viewModelScope).launch { coord.onAudioStopped() }
+                }
                 stoppingInProgress.set(false)
                 _effects.trySend(UiEffect.ShowSnackbar(reason))
             }
@@ -981,12 +1072,16 @@ class SingViewModel(
         } else {
             releaseLeaseSynchronously()
         }
+        exclusivityCoordinator?.let { coord ->
+            cleanupScope?.launch(NonCancellable) { coord.onAudioStopped() }
+        }
         super.onCleared()
     }
 
     companion object {
         private const val TAG = "SingViewModel"
         private const val LYRICS_LRC_FILE = "lyrics.lrc"
+        private const val MAX_REF_FEATURES_BYTES = RefFeaturesBinaryParser.MAX_BINARY_BYTES.toLong()
         const val KEY_MODE = "mode"
         const val KEY_SONG_ID = "songId"
         const val KEY_SONG_TITLE = "songTitle"
@@ -1011,6 +1106,7 @@ class SingViewModel(
                     controlDispatcher = container.audioControlDispatcher,
                     cleanupScope = container.appScope,
                     calibrationStore = container.calibrationProfileStore,
+                    exclusivityCoordinator = container.exclusivityCoordinator,
                 ) as T
             }
         }
@@ -1948,9 +2044,83 @@ class CalibrationViewModel(
 
 class KaraokeViewModel(
     private val controller: KaraokeStateController,
+    private val appContext: Context? = null,
+    private val storageLayout: MiswolfStorageLayout? = null,
+    private val modelImportManager: ModelImportManager? = null,
 ) : ViewModel() {
     val uiState: StateFlow<KaraokeUiState> = controller.uiState
     val effects: Flow<UiEffect> = controller.effects
+
+    private data class PendingSeparationRequest(
+        val uriString: String,
+        val title: String,
+        val model: InstalledModelInfo,
+    )
+
+    @Volatile
+    private var boundService: SeparationForegroundService? = null
+    private var serviceBound: Boolean = false
+    private var serviceObserverJob: Job? = null
+    private var pendingSeparation: PendingSeparationRequest? = null
+    private var refreshJob: Job? = null
+
+    private val serviceConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            val localBinder = service as? SeparationForegroundService.LocalBinder ?: return
+            val fgs = localBinder.getService()
+            boundService = fgs
+            observeService(fgs)
+            val pending = pendingSeparation
+            if (pending != null) {
+                pendingSeparation = null
+                fgs.startSeparationJob(
+                    uriString = pending.uriString,
+                    title = pending.title,
+                    model = pending.model,
+                )
+            }
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            boundService = null
+            serviceObserverJob?.cancel()
+            serviceObserverJob = null
+            controller.updateSeparationBanner(null)
+        }
+
+        override fun onBindingDied(name: ComponentName?) {
+            boundService = null
+            serviceBound = false
+            serviceObserverJob?.cancel()
+            serviceObserverJob = null
+            pendingSeparation = null
+            controller.updateSeparationBanner(null)
+        }
+    }
+
+    init {
+        refreshLibrary()
+    }
+
+    fun refreshLibrary() {
+        val layout = storageLayout
+        val importer = modelImportManager
+        if (layout == null && importer == null) return
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch(Dispatchers.IO) {
+            val models = importer?.listInstalledModels().orEmpty().map { info ->
+                InstalledModelSummary(
+                    modelId = info.manifest.modelId,
+                    sourceType = info.manifest.sourceType,
+                )
+            }
+            val songs = if (layout != null) scanInstalledSongs(layout) else emptyList()
+            withContext(Dispatchers.Main.immediate) {
+                controller.updateInstalledModels(models)
+                controller.updateSongs(songs)
+            }
+        }
+    }
 
     fun updateSongs(songs: List<SongListItem>) {
         controller.updateSongs(songs)
@@ -1960,12 +2130,115 @@ class KaraokeViewModel(
         controller.updateSeparationBanner(banner)
     }
 
+    internal fun requestStartSeparation(uriString: String, title: String) {
+        val ctx = appContext ?: return
+        val importer = modelImportManager ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val model = importer.listInstalledModels().firstOrNull()
+            if (model == null) {
+                withContext(Dispatchers.Main.immediate) {
+                    controller.showImportError("分離モデルが未導入です。先にモデル（JSON + ONNX）を導入してください。")
+                }
+                return@launch
+            }
+            withContext(Dispatchers.Main.immediate) {
+                val startIntent = SeparationForegroundService.createStartIntent(ctx)
+                runCatching {
+                    ContextCompat.startForegroundService(ctx, startIntent)
+                }.onFailure { e ->
+                    DiagnosticRingLogger.shared.warn(TAG, "Failed to start SeparationForegroundService: ${e.message}")
+                    controller.showMessage("音源分離サービスを開始できませんでした")
+                    return@withContext
+                }
+                val current = boundService
+                if (current != null) {
+                    current.startSeparationJob(uriString = uriString, title = title, model = model)
+                } else if (pendingSeparation != null) {
+                    controller.showMessage("音源分離サービスの接続を待機中です")
+                } else {
+                    pendingSeparation = PendingSeparationRequest(uriString, title, model)
+                    if (!bindSeparationService(ctx)) {
+                        pendingSeparation = null
+                        controller.showMessage("音源分離サービスに接続できませんでした")
+                    }
+                }
+            }
+        }
+    }
+
+    internal fun dispatchMiniBarAction(action: SeparationMiniBarAction) {
+        val svc = boundService ?: return
+        when (action) {
+            SeparationMiniBarAction.PAUSE -> svc.pauseActiveJob()
+            SeparationMiniBarAction.RESUME -> {
+                if (!svc.canResumeActiveJob()) {
+                    controller.showMessage("現在は音源分離を再開できません")
+                    return
+                }
+                val ctx = appContext
+                if (ctx != null) {
+                    val started = runCatching {
+                        ContextCompat.startForegroundService(ctx, SeparationForegroundService.createStartIntent(ctx))
+                    }.isSuccess
+                    if (!started) {
+                        controller.showMessage("フォアグラウンドサービスを再開できませんでした")
+                        return
+                    }
+                }
+                svc.resumeActiveJob()
+            }
+            SeparationMiniBarAction.CANCEL -> svc.cancelActiveJob()
+        }
+    }
+
+    private fun bindSeparationService(ctx: Context): Boolean {
+        if (serviceBound) return true
+        val intent = Intent(ctx, SeparationForegroundService::class.java)
+        val ok = runCatching {
+            ctx.bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
+        }.getOrDefault(false)
+        serviceBound = ok
+        return ok
+    }
+
+    private fun observeService(fgs: SeparationForegroundService) {
+        serviceObserverJob?.cancel()
+        serviceObserverJob = viewModelScope.launch {
+            launch {
+                fgs.bannerState.collect { banner ->
+                    controller.updateSeparationBanner(banner)
+                }
+            }
+            launch {
+                fgs.jobEvents.collect { event ->
+                    when (event) {
+                        is SeparationJobEvent.Completed -> {
+                            controller.showMessage("「${event.title}」の音源分離が完了しました")
+                            refreshLibrary()
+                        }
+                        is SeparationJobEvent.Paused -> {
+                            if (event.reason == com.miswolf.app.separation.PauseReason.THERMAL) {
+                                controller.showMessage("端末温度上昇のため音源分離を一時停止しました")
+                            }
+                        }
+                        is SeparationJobEvent.Failed -> {
+                            controller.showMessage(event.message)
+                        }
+                        is SeparationJobEvent.Info -> {
+                            controller.showMessage(event.message)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fun handleMiniBarAction(action: SeparationMiniBarAction): SeparationBannerState? {
         val current = controller.uiState.value.separationBanner
         if (
             action == SeparationMiniBarAction.RESUME &&
             current != null &&
-            (current.isThermalWaiting || current.thermalLevel == ThermalLevel.SEVERE)
+            (current.isThermalWaiting || current.thermalLevel == ThermalLevel.SEVERE || current.thermalLevel == ThermalLevel.MODERATE)
         ) {
             controller.onSyncEvent(KaraokeUiEvent.MiniBarAction(action))
             return current
@@ -1981,7 +2254,7 @@ class KaraokeViewModel(
     }
 
     fun onEvent(event: KaraokeUiEvent) {
-        if (event is KaraokeUiEvent.OnSafUriSelected) {
+        if (event is KaraokeUiEvent.OnSafUriSelected || event is KaraokeUiEvent.OnModelOnnxSelected) {
             viewModelScope.launch(Dispatchers.IO) {
                 controller.onEvent(event)
             }
@@ -1990,14 +2263,59 @@ class KaraokeViewModel(
         }
     }
 
+    override fun onCleared() {
+        refreshJob?.cancel()
+        serviceObserverJob?.cancel()
+        pendingSeparation = null
+        if (serviceBound) {
+            serviceBound = false
+            runCatching { appContext?.unbindService(serviceConnection) }
+        }
+        boundService = null
+        super.onCleared()
+    }
+
     companion object {
         private const val TAG = "KaraokeViewModel"
+        private const val MAX_SONG_META_BYTES = 64L * 1024L
+
+        private fun scanInstalledSongs(layout: MiswolfStorageLayout): List<SongListItem> {
+            val songsDir = layout.songsDir
+            if (!songsDir.isDirectory || Files.isSymbolicLink(songsDir.toPath())) return emptyList()
+            val dirs = songsDir.listFiles() ?: return emptyList()
+            val items = ArrayList<SongListItem>()
+            for (dir in dirs) {
+                if (!dir.isDirectory || Files.isSymbolicLink(dir.toPath())) continue
+                val metaFile = File(dir, MiswolfStorageLayout.META_JSON_FILE)
+                if (!metaFile.isFile || Files.isSymbolicLink(metaFile.toPath())) continue
+                if (metaFile.length() <= 0L || metaFile.length() > MAX_SONG_META_BYTES) continue
+                val meta = runCatching {
+                    ContractJson.strict.decodeFromString<SongMetaDto>(metaFile.readText(Charsets.UTF_8))
+                }.getOrNull() ?: continue
+                val songId = dir.name
+                items.add(
+                    SongListItem(
+                        songId = songId,
+                        title = meta.songId.ifBlank { songId },
+                        durationMs = meta.durationMs.coerceAtLeast(0L),
+                        hasCoverArt = File(dir, MiswolfStorageLayout.COVER_WEBP_FILE).let {
+                            it.isFile && !Files.isSymbolicLink(it.toPath())
+                        },
+                        hasRefFeatures = File(dir, MiswolfStorageLayout.REF_FEATURES_BIN_FILE).let {
+                            it.isFile && !Files.isSymbolicLink(it.toPath())
+                        },
+                    ),
+                )
+            }
+            return items.sortedBy { it.title }
+        }
 
         fun factory(appContext: Context): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
                 val safeAppContext = appContext.applicationContext
-                val layout = MiswolfApplication.containerFrom(safeAppContext).storageLayout
+                val container = MiswolfApplication.containerFrom(safeAppContext)
+                var viewModelRef: KaraokeViewModel? = null
                 val controller = KaraokeStateController(
                     metadataResolver = { uriString ->
                         withContext(Dispatchers.IO) {
@@ -2007,14 +2325,37 @@ class KaraokeViewModel(
                     onStartSeparation = { metadata, title ->
                         DiagnosticRingLogger.shared.info(
                             TAG,
-                            "Separation requested for $title (${metadata.durationMs} ms, root=${layout.rootDir.path})",
+                            "Separation requested for $title (${metadata.durationMs} ms, root=${container.storageLayout.rootDir.path})",
                         )
+                        viewModelRef?.requestStartSeparation(metadata.uri, title)
                     },
                     onMiniBarAction = { action ->
                         DiagnosticRingLogger.shared.info(TAG, "MiniBar action: $action")
+                        viewModelRef?.dispatchMiniBarAction(action)
+                    },
+                    onImportModelPair = { manifestUri, onnxUri ->
+                        val res = withContext(Dispatchers.IO) {
+                            container.modelImportManager.importFromContentUris(
+                                context = safeAppContext,
+                                manifestUri = Uri.parse(manifestUri),
+                                onnxUri = Uri.parse(onnxUri),
+                            )
+                        }
+                        when (res) {
+                            is ModelImportResult.Success -> {
+                                viewModelRef?.refreshLibrary()
+                                null
+                            }
+                            is ModelImportResult.Failure -> res.userMessage
+                        }
                     },
                 )
-                return KaraokeViewModel(controller = controller) as T
+                return KaraokeViewModel(
+                    controller = controller,
+                    appContext = safeAppContext,
+                    storageLayout = container.storageLayout,
+                    modelImportManager = container.modelImportManager,
+                ).also { viewModelRef = it } as T
             }
         }
     }

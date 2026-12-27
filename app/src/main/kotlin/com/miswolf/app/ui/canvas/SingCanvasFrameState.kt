@@ -39,6 +39,10 @@ class SingCanvasFrameState {
     var activeGuideTrack: KaraokeGuideTrack? = null
         private set
 
+    @Volatile
+    var stateVersion: Long = 0L
+        private set
+
     // UI/Draw-thread-only cache for O(1) syncGuideWindow fast path
     private var syncedTrack: KaraokeGuideTrack? = null
     private var syncedPageIndex: Int = -1
@@ -61,6 +65,7 @@ class SingCanvasFrameState {
 
     fun setGuideTrack(track: KaraokeGuideTrack?) {
         activeGuideTrack = track
+        stateVersion += 1L
     }
 
     /**
@@ -113,6 +118,7 @@ class SingCanvasFrameState {
         syncedPageIndex = -1
         breathCueScratch[0] = 0L
         breathCueScratch[1] = 0L
+        stateVersion += 1L
     }
 
     /**

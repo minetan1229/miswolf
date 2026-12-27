@@ -109,7 +109,7 @@ Version: `1.1.1` (Synced with Detailed Design v1.1.0 Frozen after Cross-Block 5-
   - 4GB RAM ピーク予算: Oboe 先読みダブルバッファ `<= 2 MiB`、SoA `DirectByteBuffer` 単面再利用 `3.25 MiB`（`<= 6 MiB` 予算厳守・Mutex リース管理）、Diagnosis 波形は `100fps rms_dbfs`（`< 240 KiB`）から直接 `ImageBitmap`（`<= 2 MiB`）を生成し Int16 PCM 全量ロードを禁止する。
   - **`ActiveTakeLease`**: 再生・Diagnosis 表示・`CorrectionDetail` リトライ中は参照カウントで削除を抑止し、2段階削除（`DELETING` トゥームストーン＋起動時孤児回収）で `SIGBUS` を防止。診断ログは `diag_0.log` / `diag_1.log`（512KB × 2）単一ライター＋サーキットブレーカー。
 
-## BD-6: UI / UX 概要（詳細は `docs/DESIGN.md` v1.1.1）
+## BD-6: UI / UX 概要（詳細は `docs/DESIGN.md` v1.1.2）
 - **Pixel 9a (`412 × 916 dp`) 基準・Meta 系トークン（WCAG 2.1 AA 準拠）**: 白キャンバス (`#FFFFFF`)・淡グレー面 (`#F5F6F8`)・Deep Slate (`#1C2B33`)・希少な Meta Blue (`#0467DF`)・濃色ミュート (`#646F7A`, 白上 5.13:1)・警告赤 (`#B42318`, 背景上 6.05:1)。境界線付きヘッダーバーを排し、`WindowInsets.safeDrawing` + 呼吸余白トークン（`12dp` / `8dp`）でパンチホールカメラを安全回避する。
 - **5 画面構成（Plan B）**: 常設 3 タブ（Home / Karaoke / Growth）＋ボトムバー非表示の 2 集中画面（Sing → Diagnosis）＋キャリブレーションモーダル＋設定/モデル/キャッシュシート＋永続分離ミニバー。
 - **1 ページ型カラオケ音程モニター（Sing 比較モード / 60–120fps ゼロアロケーション）**:

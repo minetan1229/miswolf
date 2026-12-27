@@ -344,6 +344,31 @@ object ModelFileVerifier {
         }
     }
 
+    fun isDirectoryWithinRoot(rootDir: File, targetDir: File): Boolean {
+        return try {
+            val rawTarget = targetDir.toPath().toAbsolutePath().normalize()
+            val rootPath = rootDir.toPath().toRealPath()
+            if (!rawTarget.startsWith(rootPath)) {
+                return false
+            }
+            var cursor = rootPath
+            val rel = rootPath.relativize(rawTarget)
+            for (part in rel) {
+                cursor = cursor.resolve(part)
+                if (Files.isSymbolicLink(cursor)) {
+                    return false
+                }
+            }
+            val targetPath = rawTarget.toRealPath(LinkOption.NOFOLLOW_LINKS)
+            if (!Files.isDirectory(targetPath, LinkOption.NOFOLLOW_LINKS)) {
+                return false
+            }
+            targetPath.startsWith(rootPath)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun computeSha256Hex(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
         val buffer = ByteArray(STREAM_BUFFER_BYTES)

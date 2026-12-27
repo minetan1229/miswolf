@@ -209,14 +209,7 @@ fun HomeScreen(
         Spacer(modifier = Modifier.height(spacing.sm))
         MiswolfSecondaryButton(
             text = "カラオケ曲を選ぶ",
-            onClick = {
-                val firstSong = state.quickSingSongs.firstOrNull()
-                if (firstSong != null) {
-                    onEvent(HomeUiEvent.ClickSong(firstSong.songId))
-                } else {
-                    onEvent(HomeUiEvent.ClickQuickStartSolo)
-                }
-            },
+            onClick = { onEvent(HomeUiEvent.ClickOpenKaraokeTab) },
         )
         Spacer(modifier = Modifier.height(spacing.sm))
         MiswolfSecondaryButton(

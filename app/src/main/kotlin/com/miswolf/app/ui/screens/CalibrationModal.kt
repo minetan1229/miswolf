@@ -24,8 +24,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import com.miswolf.app.R
 import com.miswolf.app.ui.components.MiswolfCard
@@ -106,6 +110,7 @@ fun CalibrationModal(
                         text = "音声ルートが変更されました。再計測を推奨します。",
                         style = typography.body,
                         color = colors.alert,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     )
                 }
                 Spacer(modifier = Modifier.height(spacing.md))
@@ -187,6 +192,7 @@ fun CalibrationModal(
                             } else {
                                 colors.brand
                             },
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                         )
                     }
                 }
@@ -200,6 +206,11 @@ fun CalibrationModal(
                 style = typography.heading,
                 color = colors.ink,
             )
+            val latencyMsFormatted = String.format(
+                Locale.ROOT,
+                "%.1f ミリ秒",
+                state.latencyOffsetSamples / 48.0,
+            )
             Slider(
                 value = state.latencyOffsetSamples.toFloat().coerceIn(
                     -MAX_LATENCY_OFFSET_SAMPLES,
@@ -207,7 +218,12 @@ fun CalibrationModal(
                 ),
                 onValueChange = { onEvent(CalibrationUiEvent.UpdateManualLatency(it.toLong())) },
                 valueRange = -MAX_LATENCY_OFFSET_SAMPLES..MAX_LATENCY_OFFSET_SAMPLES,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics {
+                        contentDescription = "遅延の手動調整スライダー"
+                        stateDescription = latencyMsFormatted
+                    },
             )
 
             Spacer(modifier = Modifier.height(spacing.lg))

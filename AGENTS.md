@@ -13,7 +13,7 @@ Version: `1.1.0` (Basic Design v1.1.0 Frozen after 5-Panel Audit)
 作業開始前に必ず以下を確認すること。
 1. `.agents/rules.md`: コーディング規約・データ契約・ライセンス制約・CI ゲート（v1.1.0）。
 2. `docs/BASIC_DESIGN.md`: BD-1〜BD-6 および T-07 横断統合・v1.1.0 改訂を凍結した基本設計マスター。
-3. `docs/DESIGN.md`: UI トークン（WCAG 2.1 AA / CVD 対応）・画面仕様・60–120fps Canvas 規約・UI CI ガードレール（v1.1.1）。
+3. `docs/DESIGN.md`: UI トークン（WCAG 2.1 AA / CVD 対応）・画面仕様・60–120fps Canvas 規約・UI CI ガードレール（v1.1.2）。
 4. `docs/TODO.md`: 詳細設計（DD-T01〜DD-T08）および M0〜M4 マイルストーンと検証基準。
 
 ## 3. 設計・開発の基本原則

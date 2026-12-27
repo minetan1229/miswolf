@@ -8,11 +8,16 @@ import com.miswolf.app.diagnosis.TakeAnalysisUseCase
 import com.miswolf.app.diagnostics.DiagnosticRingLogger
 import com.miswolf.app.nativebridge.AudioEngineGateway
 import com.miswolf.app.nativebridge.NativeAudioEngineGateway
+import com.miswolf.app.separation.AndroidThermalStatusSource
+import com.miswolf.app.separation.AudioSeparationExclusivityCoordinator
+import com.miswolf.app.separation.ExclusivityState
+import com.miswolf.app.separation.ModelImportManager
+import com.miswolf.app.separation.ThermalGovernor
 import com.miswolf.app.storage.ActiveTakeLeaseManager
 import com.miswolf.app.storage.CacheMaintenanceController
 import com.miswolf.app.storage.CalibrationProfileStore
-import com.miswolf.app.storage.JsonFileCalibrationProfileStore
 import com.miswolf.app.storage.JsonFileAppPreferencesStore
+import com.miswolf.app.storage.JsonFileCalibrationProfileStore
 import com.miswolf.app.storage.JsonFileLruIndexStore
 import com.miswolf.app.storage.MiswolfStorageLayout
 import com.miswolf.app.storage.StorageLruManager
@@ -29,7 +34,8 @@ import kotlinx.coroutines.launch
 
 /**
  * Process-wide dependency container guaranteeing a single shared [ActiveTakeLeaseManager],
- * [StorageLruManager], [TakeSummaryRepository], and FIFO native control dispatcher.
+ * [StorageLruManager], [TakeSummaryRepository], [AudioSeparationExclusivityCoordinator],
+ * [ThermalGovernor], [ModelImportManager], and FIFO native control dispatcher.
  */
 class MiswolfAppContainer(
     val appContext: Context,
@@ -86,8 +92,40 @@ class MiswolfAppContainer(
         }.asCoroutineDispatcher()
     }
 
-    // App-lifetime scope used for NonCancellable native handle teardown from ViewModel.onCleared().
+    // App-lifetime scope used for NonCancellable native handle teardown and thermal recovery timers.
     val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    // Process-wide BD-2 exclusivity coordinator between active recording and background separation.
+    val exclusivityCoordinator: AudioSeparationExclusivityCoordinator by lazy {
+        AudioSeparationExclusivityCoordinator(
+            cancelNativeJob = { jobId ->
+                if (jobId != 0L) {
+                    runCatching { audioGateway.cancelJob(jobId) }
+                }
+            },
+        )
+    }
+
+    val thermalStatusSource: AndroidThermalStatusSource by lazy {
+        AndroidThermalStatusSource(appContext)
+    }
+
+    val thermalGovernor: ThermalGovernor by lazy {
+        ThermalGovernor(
+            scope = appScope,
+            thermalSource = thermalStatusSource,
+        )
+    }
+
+    val modelImportManager: ModelImportManager by lazy {
+        ModelImportManager(
+            layout = storageLayout,
+            isSeparationActive = {
+                val st = exclusivityCoordinator.state.value
+                st == ExclusivityState.SEPARATING || st == ExclusivityState.PAUSING_FOR_AUDIO
+            },
+        )
+    }
 
     init {
         // Defer orphan cleanup and LRU index warm-up off the main thread during cold start.

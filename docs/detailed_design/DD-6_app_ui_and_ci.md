@@ -5,7 +5,7 @@ Version: `1.1.0` (Frozen — Cross-Block 5-Panel Audited; Based on `docs/BASIC_D
 
 ## 1. デザインシステム実装 (`MiswolfTheme`)・Edge-to-Edge・アクセシビリティ規約
 
-- **トークン正本 (`docs/DESIGN.md` v1.1.1 完全準拠)**:
+- **トークン正本 (`docs/DESIGN.md` v1.1.2 完全準拠)**:
   - `MiswolfColors`, `MiswolfTypography`（システム標準サンセリフのみ、OFL フォント同梱禁止、`metric = 40sp` に `fontFeatureSettings = "tnum"`・`maxLines = 1`、`nav = 11sp` に `maxLines = 1`、`lyric = 20sp`、その他見出しは `maxLines = 2` + `TextOverflow.Ellipsis`）、`MiswolfSpacing`（`screenMargin = 22.dp`, `sectionGap = 28.dp`, `topBreathingMain = 12.dp`, `topBreathingSub = 8.dp`）、`MiswolfRadius`（`16.dp / 12.dp / 999.dp`）、`MiswolfHeights`（`56.dp / 48.dp / 72.dp`, `touchTargetMin = 48.dp`）、アイコン（`Material Symbols Rounded` 個別 VectorDrawable XML のみ、`20/22/24dp`）を `CompositionLocal` で提供する。
 - **Android 15 Edge-to-Edge（上下インセット & 二重パディング防止）**:
   - `ComponentActivity.enableEdgeToEdge()` を必須とし、境界線付きヘッダーバーを禁止する。

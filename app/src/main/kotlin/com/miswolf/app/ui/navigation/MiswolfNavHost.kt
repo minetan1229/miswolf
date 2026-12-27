@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
@@ -126,6 +127,7 @@ fun MiswolfNavHost(
                     when (event) {
                         HomeUiEvent.ClickOpenCalibration -> onOpenCalibration()
                         HomeUiEvent.ClickOpenSettings -> onOpenSettings()
+                        HomeUiEvent.ClickOpenKaraokeTab -> navController.navigateToTopLevelTab(KaraokeRoute)
                         else -> homeViewModel.onEvent(event)
                     }
                 },
@@ -135,6 +137,14 @@ fun MiswolfNavHost(
         composable<KaraokeRoute> {
             val karaokeViewModel: KaraokeViewModel = viewModel(factory = karaokeFactory)
             val state by karaokeViewModel.uiState.collectAsStateWithLifecycle()
+            val lifecycleOwner = LocalLifecycleOwner.current
+            var hasAskedNotificationPerm by rememberSaveable { mutableStateOf(false) }
+
+            LaunchedEffect(lifecycleOwner, karaokeViewModel) {
+                lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                    karaokeViewModel.refreshLibrary()
+                }
+            }
 
             LaunchedEffect(karaokeViewModel) {
                 onRegisterMiniBarActionHandler { action ->
@@ -157,6 +167,37 @@ fun MiswolfNavHost(
                 }
             }
 
+            val launchAudioPickerSafely: () -> Unit = {
+                runCatching {
+                    safPickerLauncher.launch(arrayOf("audio/*"))
+                }.onFailure {
+                    onShowMessage("ファイル選択アプリが見つかりません")
+                }
+            }
+
+            val notificationPermLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestPermission(),
+            ) { _ ->
+                // Non-blocking: proceed to audio picker whether notification permission is granted or denied.
+                launchAudioPickerSafely()
+            }
+
+            val manifestPickerLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocument(),
+            ) { uri ->
+                if (uri != null) {
+                    karaokeViewModel.onEvent(KaraokeUiEvent.OnModelManifestSelected(uri.toString()))
+                }
+            }
+
+            val onnxPickerLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocument(),
+            ) { uri ->
+                if (uri != null) {
+                    karaokeViewModel.onEvent(KaraokeUiEvent.OnModelOnnxSelected(uri.toString()))
+                }
+            }
+
             LaunchedEffect(state.separationBanner) {
                 onSeparationBannerChange(state.separationBanner)
             }
@@ -166,8 +207,29 @@ fun MiswolfNavHost(
                 navController = navController,
                 onShowMessage = onShowMessage,
                 onLaunchSafAudioPicker = {
+                    val needsNotificationPrompt = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        !hasAskedNotificationPerm &&
+                        ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.POST_NOTIFICATIONS,
+                        ) != PackageManager.PERMISSION_GRANTED
+                    if (needsNotificationPrompt) {
+                        hasAskedNotificationPerm = true
+                        notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else {
+                        launchAudioPickerSafely()
+                    }
+                },
+                onLaunchSafModelManifestPicker = {
                     runCatching {
-                        safPickerLauncher.launch(arrayOf("audio/*"))
+                        manifestPickerLauncher.launch(arrayOf("application/json", "text/*", "*/*"))
+                    }.onFailure {
+                        onShowMessage("ファイル選択アプリが見つかりません")
+                    }
+                },
+                onLaunchSafModelOnnxPicker = {
+                    runCatching {
+                        onnxPickerLauncher.launch(arrayOf("application/octet-stream", "*/*"))
                     }.onFailure {
                         onShowMessage("ファイル選択アプリが見つかりません")
                     }
@@ -540,6 +602,8 @@ private fun CollectUiEffects(
     onNavigateRoute: ((Any) -> Unit)? = null,
     onNavigateBack: (() -> Unit)? = null,
     onLaunchSafAudioPicker: (() -> Unit)? = null,
+    onLaunchSafModelManifestPicker: (() -> Unit)? = null,
+    onLaunchSafModelOnnxPicker: (() -> Unit)? = null,
     onShowDiscardRecordingDialog: (() -> Unit)? = null,
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -568,6 +632,8 @@ private fun CollectUiEffects(
 
                         is UiEffect.ShowSnackbar -> onShowMessage(effect.message)
                         UiEffect.LaunchSafAudioPicker -> onLaunchSafAudioPicker?.invoke()
+                        UiEffect.LaunchSafModelManifestPicker -> onLaunchSafModelManifestPicker?.invoke()
+                        UiEffect.LaunchSafModelOnnxPicker -> onLaunchSafModelOnnxPicker?.invoke()
                         UiEffect.ShowDiscardRecordingDialog -> onShowDiscardRecordingDialog?.invoke()
                     }
                 }
