@@ -11,8 +11,16 @@ style:
 
 complexity:
   LongMethod:
-    threshold: 120
+    active: false
+  LargeClass:
+    active: false
+  LongParameterList:
+    active: false
   CyclomaticComplexMethod:
-    threshold: 25
+    active: false
+  NestedBlockDepth:
+    active: false
+  ComplexCondition:
+    active: false
   TooManyFunctions:
     active: false

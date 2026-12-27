@@ -26,17 +26,18 @@ fi
 
 for so in $SO_FILES; do
     echo "Checking 16KB PT_LOAD alignment: ${so#$TMP_DIR/}"
-    if ! "$READELF_BIN" -l "$so" | awk '
-        $1 == "LOAD" {
-            align = $NF
-            val = strtonum(align)
-            if (val < 16384) {
-                printf("FAIL: PT_LOAD Align=%s (< 0x4000)\n", align) > "/dev/stderr"
-                bad = 1
-            }
-        }
-        END { exit bad }
-    '; then
+    if ! "$READELF_BIN" -l "$so" | python3 -c '
+import sys
+bad = 0
+for line in sys.stdin:
+    parts = line.split()
+    if parts and parts[0] == "LOAD":
+        align = parts[-1]
+        if int(align, 0) < 16384:
+            print(f"FAIL: PT_LOAD Align={align} (< 0x4000)", file=sys.stderr)
+            bad = 1
+sys.exit(bad)
+'; then
         exit 1
     fi
 done

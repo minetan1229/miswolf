@@ -71,9 +71,10 @@ fun HomeScreen(
         if (summary?.karaokeMetrics != null) "音程一致率" else "安定度"
     }
     val primaryMetricValue = remember(summary) {
+        val karaoke = summary?.karaokeMetrics
         when {
-            summary?.karaokeMetrics != null ->
-                String.format(Locale.ROOT, "%.1f%%", summary.karaokeMetrics.pitchMatchPct)
+            karaoke != null ->
+                String.format(Locale.ROOT, "%.1f%%", karaoke.pitchMatchPct)
             summary != null ->
                 String.format(Locale.ROOT, "%.1f", summary.soloMetrics.pitchStabilityScore)
             else -> "--"

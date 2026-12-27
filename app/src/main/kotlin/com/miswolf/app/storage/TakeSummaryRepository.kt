@@ -401,8 +401,9 @@ class TakeSummaryRepository(
             put("mode", encodeSingingMode(summary.mode))
             put("baseline_source", encodeBaselineSource(summary.baselineSource))
             put("tier0_status", encodeTier0Status(summary.tier0Status))
-            if (summary.tier0RejectReason != null) {
-                put("tier0_reject_reason", summary.tier0RejectReason.name)
+            val rejectReason = summary.tier0RejectReason
+            if (rejectReason != null) {
+                put("tier0_reject_reason", rejectReason.name)
             }
             put(
                 "tier0_warnings",
@@ -415,8 +416,9 @@ class TakeSummaryRepository(
             put("octave_shift", summary.octaveShift)
             put("take_start_media_frame", summary.takeStartMediaFrame)
             put("solo_metrics", encodeSoloMetrics(summary.soloMetrics))
-            if (summary.karaokeMetrics != null) {
-                put("karaoke_metrics", encodeKaraokeMetrics(summary.karaokeMetrics!!))
+            val karaokeMetrics = summary.karaokeMetrics
+            if (karaokeMetrics != null) {
+                put("karaoke_metrics", encodeKaraokeMetrics(karaokeMetrics))
             }
             put(
                 "priority_issues",

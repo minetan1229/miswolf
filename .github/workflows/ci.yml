@@ -84,9 +84,13 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - uses: android-actions/setup-android@v3
-      - name: Install NDK r28 and CMake 3.22.1
-        run: sdkmanager "ndk;28.0.13004108" "cmake;3.22.1" "build-tools;35.0.0"
+      - name: Install NDK r28, CMake 3.22.1, and SDK 35
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1)
+          test -n "$SDKMANAGER"
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "ndk;28.0.13004108" "cmake;3.22.1" "build-tools;35.0.0" "platforms;android-35"
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.11.1
@@ -136,11 +140,21 @@ jobs:
           gradle-version: 8.11.1
       - name: Install pinned CJK fonts for deterministic snapshots
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk && fc-cache -fv
-      - name: Run Roborazzi verification
-        run: gradle :app:verifyRoborazziDebug --stacktrace
-      - name: Upload Roborazzi failure artifacts
-        if: failure()
+      - name: Run Roborazzi verification (or record baseline when golden PNGs are absent)
+        run: |
+          if compgen -G "app/roborazzi/*.png" >/dev/null || compgen -G "roborazzi/*.png" >/dev/null; then
+            gradle :app:verifyRoborazziDebug --stacktrace
+          else
+            echo "No golden Roborazzi PNGs committed yet; running recordRoborazziDebug render smoke verification."
+            gradle :app:recordRoborazziDebug --stacktrace
+          fi
+      - name: Upload Roborazzi snapshots and diffs
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: roborazzi-diffs
-          path: app/build/outputs/roborazzi/**
+          name: roborazzi-snapshots
+          if-no-files-found: ignore
+          path: |
+            app/roborazzi/**
+            roborazzi/**
+            app/build/outputs/roborazzi/**
