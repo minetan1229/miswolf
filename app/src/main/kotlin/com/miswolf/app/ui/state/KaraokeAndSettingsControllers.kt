@@ -25,7 +25,7 @@ import kotlinx.coroutines.withContext
 import java.util.Locale
 
 class KaraokeStateController(
-    private val metadataResolver: (String) -> SafAudioMetadata?,
+    private val metadataResolver: suspend (String) -> SafAudioMetadata?,
     private val onStartSeparation: (SafAudioMetadata, String) -> Unit = { _, _ -> },
     private val onMiniBarAction: (SeparationMiniBarAction) -> Unit = {},
 ) {
@@ -43,12 +43,8 @@ class KaraokeStateController(
         _uiState.update { it.copy(separationBanner = banner) }
     }
 
-    fun onEvent(event: KaraokeUiEvent) {
+    suspend fun onEvent(event: KaraokeUiEvent) {
         when (event) {
-            KaraokeUiEvent.ClickAddSong -> {
-                _effects.trySend(UiEffect.LaunchSafAudioPicker)
-            }
-
             is KaraokeUiEvent.OnSafUriSelected -> {
                 val metadata = metadataResolver(event.uri)
                 if (metadata == null) {
@@ -65,6 +61,19 @@ class KaraokeStateController(
                         onStartSeparation(result.metadata, result.sanitizedTitle)
                     }
                 }
+            }
+            else -> onSyncEvent(event)
+        }
+    }
+
+    fun onSyncEvent(event: KaraokeUiEvent) {
+        when (event) {
+            KaraokeUiEvent.ClickAddSong -> {
+                _effects.trySend(UiEffect.LaunchSafAudioPicker)
+            }
+
+            is KaraokeUiEvent.OnSafUriSelected -> {
+                throw IllegalStateException("OnSafUriSelected must be dispatched via suspend onEvent()")
             }
 
             KaraokeUiEvent.DismissImportError -> {

@@ -5,6 +5,8 @@ import com.miswolf.app.nativebridge.MwStatus
 import com.miswolf.domain.contracts.ReferenceData
 import com.miswolf.domain.contracts.SongMetaDto
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
@@ -73,7 +75,12 @@ class RefFeaturesRegenerator(
             songLease.use {
                 val songDir = layout.songDir(meta.songId)
                 val refVocalFile = layout.songRefVocalFile(meta.songId)
-                if (!refVocalFile.exists() || !refVocalFile.isFile) {
+                val songDirSafe = !Files.isSymbolicLink(songDir.toPath()) &&
+                    Files.isDirectory(songDir.toPath(), LinkOption.NOFOLLOW_LINKS)
+                val refVocalSafe = songDirSafe &&
+                    !Files.isSymbolicLink(refVocalFile.toPath()) &&
+                    Files.isRegularFile(refVocalFile.toPath(), LinkOption.NOFOLLOW_LINKS)
+                if (!refVocalSafe) {
                     return@use RefFeaturesResult.FallbackAbsent(
                         referenceData = ReferenceData.Absent,
                         reason = "ref_vocal.pcm is absent for song_id=${meta.songId}",

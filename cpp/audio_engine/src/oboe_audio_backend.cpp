@@ -5,8 +5,10 @@
 #include <oboe/Oboe.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <memory>
+#include <thread>
 
 namespace miswolf {
 
@@ -19,9 +21,19 @@ int32_t map_oboe_error(oboe::Result result) noexcept {
     return MW_ERR_AUDIO_OPEN_FAILED;
 }
 
+// Shared lock-free callback state owned by both OboeAudioBackend and Oboe callbacks.
+// Prevents dangling `this` pointers if Oboe invokes a callback concurrently with close().
+struct CallbackState {
+    std::atomic<bool> active{false};
+    std::atomic<bool> running{false};
+    std::atomic<int32_t> inflight_callbacks{0};
+    std::atomic<IAudioInputCallback*> input_cb{nullptr};
+    std::atomic<IAudioOutputCallback*> output_cb{nullptr};
+};
+
 class OboeAudioBackend final : public IAudioBackend {
 public:
-    OboeAudioBackend() = default;
+    OboeAudioBackend() : cb_state_(std::make_shared<CallbackState>()) {}
     ~OboeAudioBackend() override { close(); }
 
     OboeAudioBackend(const OboeAudioBackend&) = delete;
@@ -39,12 +51,15 @@ public:
         }
 
         config_ = config;
-        input_cb_ = input_cb;
-        output_cb_ = output_cb;
+        cb_state_ = std::make_shared<CallbackState>();
+        cb_state_->input_cb.store(input_cb, std::memory_order_release);
+        cb_state_->output_cb.store(output_cb, std::memory_order_release);
+        cb_state_->running.store(false, std::memory_order_release);
+        cb_state_->active.store(true, std::memory_order_seq_cst);
 
         if (config.enable_output) {
-            out_data_cb_ = std::make_shared<OutputDataCallback>(this);
-            out_err_cb_ = std::make_shared<StreamErrorCallback>(&is_running_, config.stream_generation, error_cb);
+            out_data_cb_ = std::make_shared<OutputDataCallback>(cb_state_);
+            out_err_cb_ = std::make_shared<StreamErrorCallback>(cb_state_, config.stream_generation, error_cb);
 
             oboe::AudioStreamBuilder out_builder;
             out_builder.setDirection(oboe::Direction::Output)
@@ -56,6 +71,7 @@ public:
                 ->setFormat(oboe::AudioFormat::I16)
                 ->setChannelCount(oboe::ChannelCount::Stereo)
                 ->setSampleRate(config.sample_rate_hz)
+                ->setSampleRateConversionQuality(oboe::SampleRateConversionQuality::Medium)
                 ->setUsage(oboe::Usage::Media)
                 ->setContentType(oboe::ContentType::Music)
                 ->setDataCallback(out_data_cb_)
@@ -70,8 +86,8 @@ public:
         }
 
         if (config.enable_input) {
-            in_data_cb_ = std::make_shared<InputDataCallback>(this);
-            in_err_cb_ = std::make_shared<StreamErrorCallback>(&is_running_, config.stream_generation, error_cb);
+            in_data_cb_ = std::make_shared<InputDataCallback>(cb_state_);
+            in_err_cb_ = std::make_shared<StreamErrorCallback>(cb_state_, config.stream_generation, error_cb);
 
             oboe::AudioStreamBuilder in_builder;
             in_builder.setDirection(oboe::Direction::Input)
@@ -83,6 +99,7 @@ public:
                 ->setFormat(oboe::AudioFormat::I16)
                 ->setChannelCount(oboe::ChannelCount::Mono)
                 ->setSampleRate(config.sample_rate_hz)
+                ->setSampleRateConversionQuality(oboe::SampleRateConversionQuality::Medium)
                 ->setInputPreset(oboe::InputPreset::Unprocessed)
                 ->setDataCallback(in_data_cb_)
                 ->setErrorCallback(in_err_cb_);
@@ -112,6 +129,7 @@ public:
         if (!is_open_.load(std::memory_order_acquire)) {
             return MW_ERR_INVALID_STATE;
         }
+        cb_state_->active.store(true, std::memory_order_seq_cst);
         if (output_stream_ != nullptr) {
             const oboe::Result r = output_stream_->requestStart();
             if (r != oboe::Result::OK) {
@@ -127,12 +145,12 @@ public:
                 return map_oboe_error(r);
             }
         }
-        is_running_.store(true, std::memory_order_release);
+        cb_state_->running.store(true, std::memory_order_release);
         return MW_OK;
     }
 
     int32_t stop() noexcept override {
-        is_running_.store(false, std::memory_order_release);
+        cb_state_->running.store(false, std::memory_order_release);
         if (input_stream_ != nullptr) {
             input_stream_->requestStop();
         }
@@ -143,8 +161,11 @@ public:
     }
 
     void close() noexcept override {
-        is_running_.store(false, std::memory_order_release);
+        // Gate off RT callbacks before closing Oboe streams.
+        cb_state_->active.store(false, std::memory_order_seq_cst);
+        cb_state_->running.store(false, std::memory_order_release);
         is_open_.store(false, std::memory_order_release);
+
         if (input_stream_ != nullptr) {
             input_stream_->close();
             input_stream_.reset();
@@ -153,15 +174,32 @@ public:
             output_stream_->close();
             output_stream_.reset();
         }
+
+        // Wait on non-RT thread for any in-flight RT callback to drain before clearing raw pointers.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+        int spin_count = 0;
+        while (cb_state_->inflight_callbacks.load(std::memory_order_seq_cst) > 0 &&
+               std::chrono::steady_clock::now() < deadline) {
+            if (spin_count < 16) {
+                ++spin_count;
+                std::this_thread::yield();
+            } else {
+                std::this_thread::sleep_for(std::chrono::microseconds(200));
+            }
+        }
+
+        cb_state_->input_cb.store(nullptr, std::memory_order_release);
+        cb_state_->output_cb.store(nullptr, std::memory_order_release);
+
         in_data_cb_.reset();
         out_data_cb_.reset();
         in_err_cb_.reset();
         out_err_cb_.reset();
-        input_cb_ = nullptr;
-        output_cb_ = nullptr;
     }
 
-    bool is_running() const noexcept override { return is_running_.load(std::memory_order_acquire); }
+    bool is_running() const noexcept override {
+        return cb_state_->running.load(std::memory_order_acquire);
+    }
     int32_t actual_input_sample_rate() const noexcept override {
         return actual_in_sr_.load(std::memory_order_relaxed);
     }
@@ -193,48 +231,69 @@ public:
 private:
     class InputDataCallback final : public oboe::AudioStreamDataCallback {
     public:
-        explicit InputDataCallback(OboeAudioBackend* owner) noexcept : owner_(owner) {}
+        explicit InputDataCallback(std::shared_ptr<CallbackState> state) noexcept
+            : state_(std::move(state)) {}
+
         oboe::DataCallbackResult onAudioReady(oboe::AudioStream* /*stream*/,
                                               void* audio_data,
                                               int32_t num_frames) override {
-            if (owner_->input_cb_ != nullptr && audio_data != nullptr && num_frames > 0) {
-                owner_->input_cb_->on_audio_input(static_cast<const int16_t*>(audio_data), num_frames);
+            state_->inflight_callbacks.fetch_add(1, std::memory_order_seq_cst);
+            oboe::DataCallbackResult result = oboe::DataCallbackResult::Continue;
+            if (!state_->active.load(std::memory_order_seq_cst)) {
+                result = oboe::DataCallbackResult::Stop;
+            } else if (audio_data != nullptr && num_frames > 0) {
+                IAudioInputCallback* cb = state_->input_cb.load(std::memory_order_acquire);
+                if (cb != nullptr) {
+                    cb->on_audio_input(static_cast<const int16_t*>(audio_data), num_frames);
+                }
             }
-            return oboe::DataCallbackResult::Continue;
+            state_->inflight_callbacks.fetch_sub(1, std::memory_order_seq_cst);
+            return result;
         }
 
     private:
-        OboeAudioBackend* owner_;
+        std::shared_ptr<CallbackState> state_;
     };
 
     class OutputDataCallback final : public oboe::AudioStreamDataCallback {
     public:
-        explicit OutputDataCallback(OboeAudioBackend* owner) noexcept : owner_(owner) {}
+        explicit OutputDataCallback(std::shared_ptr<CallbackState> state) noexcept
+            : state_(std::move(state)) {}
+
         oboe::DataCallbackResult onAudioReady(oboe::AudioStream* /*stream*/,
                                               void* audio_data,
                                               int32_t num_frames) override {
-            if (audio_data != nullptr && num_frames > 0) {
+            state_->inflight_callbacks.fetch_add(1, std::memory_order_seq_cst);
+            oboe::DataCallbackResult result = oboe::DataCallbackResult::Continue;
+            if (!state_->active.load(std::memory_order_seq_cst)) {
+                if (audio_data != nullptr && num_frames > 0) {
+                    std::memset(audio_data, 0, static_cast<size_t>(num_frames) * 2u * sizeof(int16_t));
+                }
+                result = oboe::DataCallbackResult::Stop;
+            } else if (audio_data != nullptr && num_frames > 0) {
                 auto* dst = static_cast<int16_t*>(audio_data);
-                if (owner_->output_cb_ != nullptr) {
-                    owner_->output_cb_->on_audio_output(dst, num_frames);
+                IAudioOutputCallback* cb = state_->output_cb.load(std::memory_order_acquire);
+                if (cb != nullptr) {
+                    cb->on_audio_output(dst, num_frames);
                 } else {
                     std::memset(dst, 0, static_cast<size_t>(num_frames) * 2u * sizeof(int16_t));
                 }
             }
-            return oboe::DataCallbackResult::Continue;
+            state_->inflight_callbacks.fetch_sub(1, std::memory_order_seq_cst);
+            return result;
         }
 
     private:
-        OboeAudioBackend* owner_;
+        std::shared_ptr<CallbackState> state_;
     };
 
     // DD-3 §1.2: shared_ptr lifetime safety + onErrorBeforeClose / onErrorAfterClose separation.
     class StreamErrorCallback final : public oboe::AudioStreamErrorCallback {
     public:
-        StreamErrorCallback(std::atomic<bool>* running_flag,
+        StreamErrorCallback(std::shared_ptr<CallbackState> state,
                             uint64_t stream_generation,
                             std::shared_ptr<IAudioErrorCallback> error_cb) noexcept
-            : running_flag_(running_flag),
+            : state_(std::move(state)),
               stream_generation_(stream_generation),
               error_cb_(std::move(error_cb)) {}
 
@@ -243,8 +302,9 @@ private:
         }
 
         void onErrorBeforeClose(oboe::AudioStream* /*stream*/, oboe::Result /*error*/) override {
-            if (running_flag_ != nullptr) {
-                running_flag_->store(false, std::memory_order_release);
+            if (state_ != nullptr) {
+                state_->active.store(false, std::memory_order_seq_cst);
+                state_->running.store(false, std::memory_order_release);
             }
         }
 
@@ -255,14 +315,13 @@ private:
         }
 
     private:
-        std::atomic<bool>* running_flag_;
+        std::shared_ptr<CallbackState> state_;
         uint64_t stream_generation_;
         std::shared_ptr<IAudioErrorCallback> error_cb_;
     };
 
     AudioStreamConfig config_{};
-    IAudioInputCallback* input_cb_ = nullptr;
-    IAudioOutputCallback* output_cb_ = nullptr;
+    std::shared_ptr<CallbackState> cb_state_;
     std::shared_ptr<oboe::AudioStream> input_stream_;
     std::shared_ptr<oboe::AudioStream> output_stream_;
     std::shared_ptr<InputDataCallback> in_data_cb_;
@@ -270,7 +329,6 @@ private:
     std::shared_ptr<StreamErrorCallback> in_err_cb_;
     std::shared_ptr<StreamErrorCallback> out_err_cb_;
     std::atomic<bool> is_open_{false};
-    std::atomic<bool> is_running_{false};
     std::atomic<int32_t> actual_in_sr_{kDefaultAudioSampleRateHz};
     std::atomic<int32_t> actual_out_sr_{kDefaultAudioSampleRateHz};
 };

@@ -13,6 +13,8 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.CreationExtras
 import androidx.navigation.toRoute
 import com.miswolf.app.MiswolfApplication
+import com.miswolf.app.audio.AudioRouteSnapshot
+import com.miswolf.app.audio.AudioSessionSystemObserver
 import com.miswolf.app.diagnosis.CompareMixCalculator
 import com.miswolf.app.diagnosis.DiagnosisAnalysisPipeline
 import com.miswolf.app.diagnosis.PendingTakeAnalysisStore
@@ -31,6 +33,8 @@ import com.miswolf.app.nativebridge.NativeAudioEngineGateway
 import com.miswolf.app.nativebridge.RealtimePitchSlot
 import com.miswolf.app.storage.ActiveTakeLeaseManager
 import com.miswolf.app.storage.CacheMaintenanceController
+import com.miswolf.app.storage.CalibrationProfile
+import com.miswolf.app.storage.CalibrationProfileStore
 import com.miswolf.app.storage.JsonFileAppPreferencesStore
 import com.miswolf.app.storage.JsonFileLruIndexStore
 import com.miswolf.app.storage.MiswolfStorageLayout
@@ -98,7 +102,6 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 
 /**
@@ -287,6 +290,7 @@ class SingViewModel(
     private val pendingTakeStore: PendingTakeAnalysisStore? = null,
     private val controlDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val cleanupScope: CoroutineScope? = null,
+    private val calibrationStore: CalibrationProfileStore? = null,
 ) : ViewModel() {
     constructor(savedStateHandle: SavedStateHandle) : this(
         savedStateHandle = savedStateHandle,
@@ -297,6 +301,7 @@ class SingViewModel(
         pendingTakeStore = null,
         controlDispatcher = Dispatchers.Main.immediate,
         cleanupScope = null,
+        calibrationStore = null,
     )
 
     /**
@@ -345,6 +350,26 @@ class SingViewModel(
     private var activeUserPcmPath: String? = null
     private var recordingStartFrame: Long = 0L
     private var controlJob: Job? = null
+    private val stoppingInProgress = AtomicBoolean(false)
+    @Volatile
+    private var activeRouteSnapshot: AudioRouteSnapshot? = null
+    @Volatile
+    private var audioFocusRequester: ((Boolean) -> Boolean)? = null
+    @Volatile
+    private var audioFocusAbandoner: (() -> Unit)? = null
+
+    fun bindAudioFocusHandlers(
+        requester: (exclusiveForRecording: Boolean) -> Boolean,
+        abandoner: () -> Unit,
+    ) {
+        audioFocusRequester = requester
+        audioFocusAbandoner = abandoner
+    }
+
+    fun clearAudioFocusHandlers() {
+        audioFocusRequester = null
+        audioFocusAbandoner = null
+    }
 
     private val _uiState = MutableStateFlow(
         SingUiState(
@@ -628,16 +653,39 @@ class SingViewModel(
         recordingStartFrame = startFrame
         val takeIdSnapshot = activeTakeId
 
+        val focusGranted = audioFocusRequester?.invoke(true) ?: true
+        if (!focusGranted) {
+            releaseLeaseSynchronously()
+            _effects.trySend(UiEffect.ShowSnackbar("他アプリが音声を使用中のため録音を開始できません"))
+            return
+        }
+
+        val routeSnapForLoad = activeRouteSnapshot
         controlJob?.cancel()
-        controlJob = viewModelScope.launch(controlDispatcher) {
-            if (isCleared.get()) return@launch
+        controlJob = viewModelScope.launch {
+            val loadedProfile = if (routeSnapForLoad != null && calibrationStore != null) {
+                withContext(Dispatchers.IO) {
+                    runCatching { calibrationStore.load(routeSnapForLoad.compositeRouteKey()) }.getOrNull()
+                }
+            } else {
+                null
+            }
+            withContext(controlDispatcher) {
+            if (isCleared.get()) return@withContext
             if (engineHandle == 0L) {
                 val created = gateway.create(SAMPLE_RATE_HZ)
                 if (isCleared.get()) {
                     if (created != 0L) gateway.destroy(created)
-                    return@launch
+                    return@withContext
                 }
                 engineHandle = created
+            }
+            if (engineHandle != 0L && loadedProfile != null) {
+                gateway.applyCalibration(
+                    handle = engineHandle,
+                    noiseFloorDbfs = loadedProfile.noiseFloorDbfs,
+                    latencyOffsetSamples = loadedProfile.latencyOffsetSamples(SAMPLE_RATE_HZ),
+                )
             }
             var resolvedUserPath: String? = null
             val status = if (engineHandle != 0L) {
@@ -701,6 +749,7 @@ class SingViewModel(
             withContext(Dispatchers.Main.immediate) {
                 if (status != MwStatus.OK) {
                     activeUserPcmPath = null
+                    audioFocusAbandoner?.invoke()
                     releaseLeaseSynchronously()
                     emitEngineError(status)
                     return@withContext
@@ -713,10 +762,12 @@ class SingViewModel(
                     startEventPolling()
                 }
             }
+            }
         }
     }
 
     private fun stopRecordingAndNavigate() {
+        if (!stoppingInProgress.compareAndSet(false, true)) return
         stopEventPolling()
         val takeIdSnapshot = activeTakeId
         val modeSnapshot = _uiState.value.mode
@@ -758,8 +809,11 @@ class SingViewModel(
                 )
             }
             withContext(Dispatchers.Main.immediate) {
+                activeUserPcmPath = null
+                audioFocusAbandoner?.invoke()
                 releaseLeaseSynchronously()
                 _uiState.update { it.copy(isRecording = false) }
+                stoppingInProgress.set(false)
                 if (status != MwStatus.OK) {
                     emitEngineError(status)
                     return@withContext
@@ -772,6 +826,65 @@ class SingViewModel(
                             songId = songIdSnapshot,
                         ),
                     ),
+                )
+            }
+        }
+    }
+
+    /**
+     * Stops an active recording cleanly due to backgrounding (SOLO onStop), audio focus loss,
+     * or ACTION_AUDIO_BECOMING_NOISY without navigating to Diagnosis.
+     */
+    fun stopRecordingOnBackgroundOrInterrupt(reason: String) {
+        if (!_uiState.value.isRecording && controlJob?.isActive != true) return
+        if (!stoppingInProgress.compareAndSet(false, true)) return
+        stopEventPolling()
+        controlJob?.cancel()
+        controlJob = viewModelScope.launch(controlDispatcher) {
+            val handle = engineHandle
+            val status = if (handle != 0L) {
+                gateway.stopAndFinalize(handle, LongArray(4), FloatArray(6))
+            } else {
+                MwStatus.OK
+            }
+            if (status != MwStatus.OK) {
+                logger.warn(TAG, "stopRecordingOnBackgroundOrInterrupt stopAndFinalize failed: $status")
+            }
+            withContext(Dispatchers.Main.immediate) {
+                activeUserPcmPath = null
+                audioFocusAbandoner?.invoke()
+                releaseLeaseSynchronously()
+                _uiState.update { it.copy(isRecording = false) }
+                stoppingInProgress.set(false)
+                _effects.trySend(UiEffect.ShowSnackbar(reason))
+            }
+        }
+    }
+
+    /**
+     * Handles debounced audio route changes: updates BT HFP warning and checks saved calibration profile.
+     */
+    fun onAudioRouteChanged(snapshot: AudioRouteSnapshot) {
+        val previous = activeRouteSnapshot
+        activeRouteSnapshot = snapshot
+        _uiState.update { it.copy(btMicWarning = snapshot.isBtMic) }
+        val store = calibrationStore ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val profile = runCatching { store.load(snapshot.compositeRouteKey()) }.getOrNull()
+            if (profile != null) {
+                withContext(controlDispatcher) {
+                    val handle = engineHandle
+                    if (!isCleared.get() && handle != 0L) {
+                        gateway.applyCalibration(
+                            handle = handle,
+                            noiseFloorDbfs = profile.noiseFloorDbfs,
+                            latencyOffsetSamples = profile.latencyOffsetSamples(SAMPLE_RATE_HZ),
+                        )
+                    }
+                }
+            } else if (previous != null && previous.compositeRouteKey() != snapshot.compositeRouteKey()) {
+                _effects.trySend(
+                    UiEffect.ShowSnackbar("音声デバイスが切り替わりました。精度向上のため再キャリブレーションをおすすめします。"),
                 )
             }
         }
@@ -897,6 +1010,7 @@ class SingViewModel(
                     pendingTakeStore = container.pendingTakeAnalysisStore,
                     controlDispatcher = container.audioControlDispatcher,
                     cleanupScope = container.appScope,
+                    calibrationStore = container.calibrationProfileStore,
                 ) as T
             }
         }
@@ -1593,12 +1707,16 @@ class CalibrationViewModel(
     private val logger: DiagnosticRingLogger = DiagnosticRingLogger.shared,
     private val controlDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val cleanupScope: CoroutineScope? = null,
+    private val calibrationStore: CalibrationProfileStore? = null,
+    private val routeSnapshotProvider: () -> AudioRouteSnapshot? = { null },
 ) : ViewModel() {
     constructor() : this(
         gateway = NativeAudioEngineGateway(),
         logger = DiagnosticRingLogger.shared,
         controlDispatcher = Dispatchers.Main.immediate,
         cleanupScope = null,
+        calibrationStore = null,
+        routeSnapshotProvider = { null },
     )
 
     private val resolver = MessageKeyResolver(logger)
@@ -1757,6 +1875,28 @@ class CalibrationViewModel(
                 _effects.trySend(UiEffect.ShowSnackbar(hint))
                 return@launch
             }
+            val store = calibrationStore
+            if (store != null) {
+                withContext(Dispatchers.IO) {
+                    val snap = routeSnapshotProvider()
+                    val inputType = snap?.inputDeviceType ?: 0
+                    val outputType = snap?.outputDeviceType ?: 0
+                    val sr = snap?.sampleRateHz ?: SAMPLE_RATE_HZ
+                    val profile = CalibrationProfile(
+                        routeKey = CalibrationProfile.compositeKey(inputType, outputType, sr),
+                        inputDeviceType = inputType,
+                        outputDeviceType = outputType,
+                        sampleRateHz = sr,
+                        noiseFloorDbfs = state.noiseFloorDbfs,
+                        latencyOffsetMs = CalibrationProfile.samplesToClampedMs(state.latencyOffsetSamples, SAMPLE_RATE_HZ),
+                        floorClampRatio = state.floorClampRatio,
+                        updatedAtUtcMs = System.currentTimeMillis(),
+                    )
+                    runCatching { store.save(profile) }.onFailure { err ->
+                        logger.warn(TAG, "Failed to persist calibration profile: ${err.message}")
+                    }
+                }
+            }
             _effects.trySend(UiEffect.NavigateBack)
         }
     }
@@ -1787,10 +1927,15 @@ class CalibrationViewModel(
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
                 val container = MiswolfApplication.containerFrom(appContext)
+                val safeContext = appContext.applicationContext
                 return CalibrationViewModel(
                     gateway = container.audioGateway,
                     controlDispatcher = container.audioControlDispatcher,
                     cleanupScope = container.appScope,
+                    calibrationStore = container.calibrationProfileStore,
+                    routeSnapshotProvider = {
+                        AudioSessionSystemObserver.queryCurrentRouteSnapshot(safeContext)
+                    },
                 ) as T
             }
         }
@@ -1822,7 +1967,7 @@ class KaraokeViewModel(
             current != null &&
             (current.isThermalWaiting || current.thermalLevel == ThermalLevel.SEVERE)
         ) {
-            controller.onEvent(KaraokeUiEvent.MiniBarAction(action))
+            controller.onSyncEvent(KaraokeUiEvent.MiniBarAction(action))
             return current
         }
         val next = when (action) {
@@ -1830,7 +1975,7 @@ class KaraokeViewModel(
             SeparationMiniBarAction.RESUME -> current?.copy(isPaused = false)
             SeparationMiniBarAction.CANCEL -> null
         }
-        controller.onEvent(KaraokeUiEvent.MiniBarAction(action))
+        controller.onSyncEvent(KaraokeUiEvent.MiniBarAction(action))
         controller.updateSeparationBanner(next)
         return next
     }
@@ -1841,7 +1986,7 @@ class KaraokeViewModel(
                 controller.onEvent(event)
             }
         } else {
-            controller.onEvent(event)
+            controller.onSyncEvent(event)
         }
     }
 
@@ -1852,10 +1997,10 @@ class KaraokeViewModel(
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
                 val safeAppContext = appContext.applicationContext
-                val layout = MiswolfStorageLayout(safeAppContext.filesDir)
+                val layout = MiswolfApplication.containerFrom(safeAppContext).storageLayout
                 val controller = KaraokeStateController(
                     metadataResolver = { uriString ->
-                        runBlocking(Dispatchers.IO) {
+                        withContext(Dispatchers.IO) {
                             resolveSafAudioMetadata(safeAppContext, Uri.parse(uriString))
                         }
                     },

@@ -432,6 +432,10 @@ private:
     FrameFrontendOutput frontend_out_{};
     RealtimePitchTracker pitch_tracker_;
     PolyphaseResampler input_resampler_;
+    // Pre-allocated fallback linear resampler state for non-44.1k/48k input rates (e.g., 16k BT HFP, 96k USB).
+    double lin_resample_phase_ = 0.0;
+    float lin_resample_prev_ = 0.0f;
+    bool lin_resample_has_prev_ = false;
     Tier0AudioGuard audio_guard_;
     MetronomeSynth metronome_;
     std::vector<float> hop_ring_2048_;

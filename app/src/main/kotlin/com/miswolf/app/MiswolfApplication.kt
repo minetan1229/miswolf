@@ -10,6 +10,8 @@ import com.miswolf.app.nativebridge.AudioEngineGateway
 import com.miswolf.app.nativebridge.NativeAudioEngineGateway
 import com.miswolf.app.storage.ActiveTakeLeaseManager
 import com.miswolf.app.storage.CacheMaintenanceController
+import com.miswolf.app.storage.CalibrationProfileStore
+import com.miswolf.app.storage.JsonFileCalibrationProfileStore
 import com.miswolf.app.storage.JsonFileAppPreferencesStore
 import com.miswolf.app.storage.JsonFileLruIndexStore
 import com.miswolf.app.storage.MiswolfStorageLayout
@@ -45,6 +47,9 @@ class MiswolfAppContainer(
     )
     val prefsStore: JsonFileAppPreferencesStore by lazy {
         JsonFileAppPreferencesStore(File(storageLayout.rootDir, PREFS_FILE_NAME))
+    }
+    val calibrationProfileStore: CalibrationProfileStore by lazy {
+        JsonFileCalibrationProfileStore(File(storageLayout.rootDir, CALIBRATION_PROFILES_FILE_NAME))
     }
     val cacheMaintenance: CacheMaintenanceController by lazy {
         CacheMaintenanceController(
@@ -100,6 +105,7 @@ class MiswolfAppContainer(
     companion object {
         private const val PREFS_FILE_NAME = "app_preferences.json"
         private const val LRU_INDEX_FILE_NAME = "lru_index.json"
+        private const val CALIBRATION_PROFILES_FILE_NAME = "calibration_profiles.json"
 
         @Volatile
         private var fallbackContainer: MiswolfAppContainer? = null

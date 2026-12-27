@@ -13,7 +13,9 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import kotlinx.serialization.json.put
+import com.miswolf.app.diagnostics.DiagnosticRingLogger
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Storage eviction classification per DD-5 §7.3.
@@ -90,7 +92,16 @@ class JsonFileLruIndexStore(
                     },
                 )
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            DiagnosticRingLogger.shared.warn(
+                "JsonFileLruIndexStore",
+                "Corrupt LRU index ${indexFile.name}; quarantining and rebuilding: ${e.message}",
+            )
+            runCatching {
+                val corruptCopy = File(indexFile.parentFile, "${indexFile.name}.corrupt")
+                if (corruptCopy.exists()) corruptCopy.delete()
+                indexFile.renameTo(corruptCopy)
+            }
             emptyList()
         }
     }
@@ -154,6 +165,9 @@ class StorageLruManager(
 ) {
     private val lock = Any()
     private val enforceLock = Any()
+    private val persistLock = Any()
+    private val persistGeneration = AtomicLong(0L)
+    private var lastPersistedGeneration: Long = 0L
     private val evictingKeys = HashSet<String>()
     private val entries = LinkedHashMap<String, LruEntry>()
 
@@ -175,8 +189,12 @@ class StorageLruManager(
         val store = indexStore ?: return
         val restored = store.load()
         for (entry in restored) {
-            validateProtectedFiles(entry)
-            entries[entry.key] = entry
+            runCatching {
+                validateProtectedFiles(entry)
+                entries[entry.key] = entry
+            }.onFailure { err ->
+                DiagnosticRingLogger.shared.warn("StorageLruManager", "Skipping invalid LRU entry ${entry.key}: ${err.message}")
+            }
         }
     }
 
@@ -192,50 +210,64 @@ class StorageLruManager(
 
     fun upsert(entry: LruEntry) {
         validateProtectedFiles(entry)
-        synchronized(lock) {
+        val snap = synchronized(lock) {
             ensureLoadedLocked()
             entries[entry.key] = entry
-            persistLocked()
+            capturePersistSnapshotLocked()
         }
+        persistOffLock(snap)
     }
 
     fun touch(key: String, accessedUtcMs: Long) {
-        synchronized(lock) {
+        val snap = synchronized(lock) {
             ensureLoadedLocked()
             val existing = entries[key] ?: return
             entries[key] = existing.copy(lastAccessedUtcMs = accessedUtcMs)
-            persistLocked()
+            capturePersistSnapshotLocked()
         }
+        persistOffLock(snap)
     }
 
     fun setPinned(key: String, pinned: Boolean) {
-        synchronized(lock) {
+        val snap = synchronized(lock) {
             ensureLoadedLocked()
             val existing = entries[key] ?: return
             if (pinned && key in evictingKeys) return
             entries[key] = existing.copy(isPinned = pinned)
-            persistLocked()
+            capturePersistSnapshotLocked()
         }
+        persistOffLock(snap)
     }
 
-    fun togglePinnedByTakeId(takeId: String): Boolean? = synchronized(lock) {
+    fun togglePinnedByTakeId(takeId: String): Boolean? {
+        var nextPinned: Boolean? = null
+        val snap = synchronized(lock) {
             ensureLoadedLocked()
-        val existing = entries.values.firstOrNull {
-            it.kind == LruItemKind.USER_PCM && it.takeId == takeId && it.key !in evictingKeys
-        } ?: return@synchronized null
-        val nextPinned = !existing.isPinned
-        entries[existing.key] = existing.copy(isPinned = nextPinned)
-        persistLocked()
-        nextPinned
+            val existing = entries.values.firstOrNull {
+                it.kind == LruItemKind.USER_PCM && it.takeId == takeId && it.key !in evictingKeys
+            } ?: return@synchronized null
+            val toggled = !existing.isPinned
+            entries[existing.key] = existing.copy(isPinned = toggled)
+            nextPinned = toggled
+            capturePersistSnapshotLocked()
+        }
+        if (snap != null) {
+            persistOffLock(snap)
+        }
+        return nextPinned
     }
 
-    fun remove(key: String): LruEntry? = synchronized(lock) {
+    fun remove(key: String): LruEntry? {
+        var removed: LruEntry? = null
+        val snap = synchronized(lock) {
             ensureLoadedLocked()
-        val removed = entries.remove(key)
-        if (removed != null) {
-            persistLocked()
+            removed = entries.remove(key)
+            if (removed != null) capturePersistSnapshotLocked() else null
         }
-        removed
+        if (snap != null) {
+            persistOffLock(snap)
+        }
+        return removed
     }
 
     fun totalBytes(): Long = synchronized(lock) {
@@ -357,11 +389,12 @@ class StorageLruManager(
             val succeeded = result is TwoPhaseDeleteResult.Deleted || result is TwoPhaseDeleteResult.NotFound
 
             if (succeeded) {
-                synchronized(lock) {
-            ensureLoadedLocked()
+                val snap = synchronized(lock) {
+                    ensureLoadedLocked()
                     entries.remove(current.key)
-                    persistLocked()
+                    capturePersistSnapshotLocked()
                 }
+                persistOffLock(snap)
             }
             succeeded
         } finally {
@@ -372,8 +405,22 @@ class StorageLruManager(
         }
     }
 
-    private fun persistLocked() {
-        indexStore?.save(entries.values.toList())
+    private fun capturePersistSnapshotLocked(): Pair<Long, List<LruEntry>>? {
+        if (indexStore == null) return null
+        val gen = persistGeneration.incrementAndGet()
+        return gen to entries.values.toList()
+    }
+
+    private fun persistOffLock(snapshot: Pair<Long, List<LruEntry>>?) {
+        val store = indexStore ?: return
+        val (gen, list) = snapshot ?: return
+        synchronized(persistLock) {
+            if (gen <= lastPersistedGeneration) {
+                return
+            }
+            store.save(list)
+            lastPersistedGeneration = gen
+        }
     }
 
     private fun validateProtectedFiles(entry: LruEntry) {

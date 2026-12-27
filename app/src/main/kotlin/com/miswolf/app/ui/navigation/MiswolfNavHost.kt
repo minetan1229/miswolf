@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -20,6 +21,7 @@ import androidx.core.content.ContextCompat
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
@@ -28,6 +30,7 @@ import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import com.miswolf.app.MiswolfApplication
+import com.miswolf.app.audio.AudioSessionSystemObserver
 import com.miswolf.app.ui.components.RecordAudioPermissionDialog
 import com.miswolf.app.ui.components.openAppPermissionSettings
 import com.miswolf.app.ui.screens.CalibrationModal
@@ -217,6 +220,49 @@ fun MiswolfNavHost(
                     } finally {
                         singViewModel.setUiStarted(false)
                     }
+                }
+            }
+
+            // Lifecycle boundary separation: stop SOLO recording on ON_STOP, observe AudioFocus/Noisy/Routes.
+            val audioObserver = remember(appContext, singViewModel) {
+                AudioSessionSystemObserver(
+                    context = appContext,
+                    onFocusLost = { transient ->
+                        val msg = if (transient) {
+                            "他アプリの音声割り込みにより録音を停止しました"
+                        } else {
+                            "オーディオフォーカス喪失のため録音を停止しました"
+                        }
+                        singViewModel.stopRecordingOnBackgroundOrInterrupt(msg)
+                    },
+                    onBecomingNoisy = {
+                        singViewModel.stopRecordingOnBackgroundOrInterrupt("音声出力が切断されたため録音を停止しました")
+                    },
+                    onRouteChanged = { snap ->
+                        singViewModel.onAudioRouteChanged(snap)
+                    },
+                )
+            }
+
+            DisposableEffect(lifecycleOwner, audioObserver, singViewModel) {
+                singViewModel.bindAudioFocusHandlers(
+                    requester = { exclusive -> audioObserver.requestAudioFocus(exclusive) },
+                    abandoner = { audioObserver.abandonAudioFocus() },
+                )
+                audioObserver.startObserving()
+                val stopObserver = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_STOP) {
+                        val cur = singViewModel.uiState.value
+                        if (cur.isRecording && cur.mode == SingMode.SOLO) {
+                            singViewModel.stopRecordingOnBackgroundOrInterrupt("バックグラウンド移行のため録音を停止しました")
+                        }
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(stopObserver)
+                onDispose {
+                    lifecycleOwner.lifecycle.removeObserver(stopObserver)
+                    singViewModel.clearAudioFocusHandlers()
+                    audioObserver.stopObserving()
                 }
             }
 
