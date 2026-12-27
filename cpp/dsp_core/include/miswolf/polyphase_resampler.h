@@ -1,6 +1,7 @@
 #ifndef MISWOLF_POLYPHASE_RESAMPLER_H
 #define MISWOLF_POLYPHASE_RESAMPLER_H
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -20,6 +21,10 @@ public:
     };
 
     static constexpr uint32_t kTapsPerPhase = 97u;
+    static constexpr size_t kRingSize = 256u;
+    static constexpr size_t kRingMask = kRingSize - 1u;
+    static_assert(kRingSize > kTapsPerPhase, "kRingSize must exceed kTapsPerPhase");
+    static_assert((kRingSize & (kRingSize - 1u)) == 0u, "kRingSize must be a power of two");
 
     PolyphaseResampler() = default;
     explicit PolyphaseResampler(Direction dir);
@@ -28,6 +33,8 @@ public:
     void reset() noexcept;
 
     // Streaming chunk resampling with zero-delay group delay alignment.
+    // Internal ring buffer performs zero heap allocations; callers requiring strict RT zero-alloc
+    // must pre-reserve `out` capacity before calling process() / flush().
     size_t process(const float* in, size_t in_count, std::vector<float>& out);
 
     // Idempotent tail flush at end of stream (matching exact rational output length).
@@ -43,8 +50,14 @@ private:
     uint64_t total_out_ = 0u;
     uint32_t delay_samples_ = 0u;
     bool flushed_ = false;
-    std::vector<float> coeffs_;   // [up_ * kTapsPerPhase]
-    std::vector<float> history_;  // sliding input buffer
+    std::vector<float> coeffs_;  // [up_ * kTapsPerPhase]
+
+    // Mirrored power-of-two ring buffer (2 * kRingSize = 512 floats, 2 KiB L1-resident).
+    // Eliminates per-chunk heap allocation and O(N) memmove while preserving bit-exact FIR accumulation.
+    std::array<float, kRingSize * 2u> history_ring_{};
+    size_t ring_read_ = 0u;
+    size_t ring_write_ = 0u;
+    size_t ring_buffered_ = 0u;
 };
 
 // DD-2 §7: Online stereo correlation accumulator & phase-safe mono downmix SSOT.
@@ -73,6 +86,7 @@ public:
     static constexpr size_t kChunkSamples = 48000u;
     static constexpr size_t kHaloSamples = 64u;
     static constexpr size_t kOlaSamples = 1024u;
+    static constexpr size_t kDelayBlockSamples = 512u;
     static constexpr int kMaxDelayLag = 64;
 
     VocalSubtractor();
@@ -94,6 +108,11 @@ private:
     Radix2Fft fft_8192_;
     std::vector<float> mr_, mi_, vr_, vi_;
     std::vector<float> hann_ola_;
+    // Reusable scratch buffers eliminating per-chunk / per-call heap allocations.
+    std::vector<float> prev_tail_;
+    std::vector<float> cur_;
+    std::vector<float> chunk_out_;
+    std::vector<float> shifted_vocal_;
     float ema_alpha_ = 1.0f;
     bool ema_initialized_ = false;
 };

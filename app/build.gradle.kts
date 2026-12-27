@@ -1,3 +1,6 @@
+import com.android.build.api.variant.FilterConfiguration
+import org.gradle.api.GradleException
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -5,6 +8,28 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.roborazzi)
 }
+
+val releaseKeystorePath = providers.environmentVariable("MISWOLF_KEYSTORE_PATH").orNull?.takeIf { it.isNotBlank() }
+val releaseKeystorePassword = providers.environmentVariable("MISWOLF_KEYSTORE_PASSWORD").orNull?.takeIf { it.isNotBlank() }
+val releaseKeyAlias = providers.environmentVariable("MISWOLF_KEY_ALIAS").orNull?.takeIf { it.isNotBlank() }
+val releaseKeyPassword = providers.environmentVariable("MISWOLF_KEY_PASSWORD").orNull?.takeIf { it.isNotBlank() }
+
+val signingVarsProvided = listOfNotNull(
+    releaseKeystorePath,
+    releaseKeystorePassword,
+    releaseKeyAlias,
+    releaseKeyPassword,
+).size
+
+if (signingVarsProvided in 1..3) {
+    throw GradleException(
+        "Incomplete release signing configuration: set all 4 env vars " +
+            "(MISWOLF_KEYSTORE_PATH, MISWOLF_KEYSTORE_PASSWORD, MISWOLF_KEY_ALIAS, MISWOLF_KEY_PASSWORD) " +
+            "or leave all unset for unsigned CI builds.",
+    )
+}
+
+val baseVersionCode = 1
 
 android {
     namespace = "com.miswolf.app"
@@ -15,12 +40,8 @@ android {
         applicationId = "com.miswolf.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
+        versionCode = baseVersionCode
         versionName = "0.1.0"
-
-        ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
-        }
 
         externalNativeBuild {
             cmake {
@@ -33,9 +54,41 @@ android {
         }
     }
 
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "x86_64")
+            isUniversalApk = true
+        }
+    }
+
+    signingConfigs {
+        if (releaseKeystorePath != null &&
+            releaseKeystorePassword != null &&
+            releaseKeyAlias != null &&
+            releaseKeyPassword != null
+        ) {
+            val keystoreFile = file(releaseKeystorePath)
+            if (!keystoreFile.isFile) {
+                throw GradleException("MISWOLF_KEYSTORE_PATH does not point to an existing file: $releaseKeystorePath")
+            }
+            create("release") {
+                storeFile = keystoreFile
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            if (signingVarsProvided == 4) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -78,6 +131,23 @@ android {
                     it.exclude("**/MiswolfRoborazziTest.class")
                 }
             }
+        }
+    }
+}
+
+val abiVersionOffsets = mapOf(
+    "x86_64" to 1,
+    "arm64-v8a" to 2,
+)
+
+androidComponents {
+    onVariants { variant ->
+        variant.outputs.forEach { output ->
+            val abiName = output.filters
+                .find { it.filterType == FilterConfiguration.FilterType.ABI }
+                ?.identifier
+            val offset = abiVersionOffsets[abiName] ?: 0
+            output.versionCode.set(baseVersionCode * 10 + offset)
         }
     }
 }
