@@ -26,7 +26,7 @@ fi
 
 for so in $SO_FILES; do
     echo "Checking 16KB PT_LOAD alignment: ${so#$TMP_DIR/}"
-    if ! "$READELF_BIN" -l "$so" | python3 -c '
+    if ! "$READELF_BIN" -l -W "$so" | python3 -c '
 import sys
 bad = 0
 for line in sys.stdin:

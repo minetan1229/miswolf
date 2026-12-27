@@ -182,7 +182,7 @@ class MiswolfRoborazziTest {
 
     private fun sampleTimbreOptionFinding(): FindingDto = FindingDto(
         ruleId = "OPT_HUSKY_TIMBRE",
-        category = FindingCategory.TIMBRE_OPTION,
+        category = FindingCategory.TIMBRE,
         tier = 2,
         priority = 10,
         isVocalSafetyLoad = false,
