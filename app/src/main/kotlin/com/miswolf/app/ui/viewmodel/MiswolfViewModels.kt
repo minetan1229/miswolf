@@ -29,6 +29,7 @@ import com.miswolf.app.storage.JsonFileAppPreferencesStore
 import com.miswolf.app.storage.JsonFileLruIndexStore
 import com.miswolf.app.storage.MiswolfStorageLayout
 import com.miswolf.app.storage.StorageLruManager
+import com.miswolf.app.storage.TakeSummaryRepository
 import com.miswolf.app.ui.canvas.SingCanvasFrameState
 import com.miswolf.app.ui.components.DiagnosisWaveformHolder
 import com.miswolf.app.ui.components.generateWaveformImageBitmap
@@ -45,6 +46,9 @@ import com.miswolf.app.ui.state.CompareMixPreset
 import com.miswolf.app.ui.state.DiagnosisTab
 import com.miswolf.app.ui.state.DiagnosisUiEvent
 import com.miswolf.app.ui.state.DiagnosisUiState
+import com.miswolf.app.ui.state.GrowthStateController
+import com.miswolf.app.ui.state.GrowthUiEvent
+import com.miswolf.app.ui.state.GrowthUiState
 import com.miswolf.app.ui.state.HomeUiEvent
 import com.miswolf.app.ui.state.HomeUiState
 import com.miswolf.app.ui.state.KaraokeStateController
@@ -65,6 +69,7 @@ import com.miswolf.domain.contracts.DiagnosisSummaryDto
 import com.miswolf.domain.contracts.ExtractedFeaturesDto
 import com.miswolf.domain.contracts.FindingCategory
 import com.miswolf.domain.contracts.FindingDto
+import com.miswolf.domain.contracts.Tier0Status
 import java.io.File
 import java.io.FileInputStream
 import java.nio.file.Files
@@ -742,6 +747,7 @@ class DiagnosisViewModel(
     private val leaseRegistry: ActiveTakeLeaseRegistry = MiswolfLeaseRegistryHolder.shared,
     private val logger: DiagnosticRingLogger = DiagnosticRingLogger.shared,
     private val storageLayout: MiswolfStorageLayout? = null,
+    private val takeSummaryRepository: TakeSummaryRepository? = storageLayout?.let { TakeSummaryRepository(it) },
 ) : ViewModel() {
     constructor(savedStateHandle: SavedStateHandle) : this(
         savedStateHandle = savedStateHandle,
@@ -749,6 +755,7 @@ class DiagnosisViewModel(
         leaseRegistry = MiswolfLeaseRegistryHolder.shared,
         logger = DiagnosticRingLogger.shared,
         storageLayout = null,
+        takeSummaryRepository = null,
     )
 
     /**
@@ -773,6 +780,7 @@ class DiagnosisViewModel(
     private val activeLease = AtomicReference<LeaseToken?>(null)
     private var eventPollJob: Job? = null
     private var analysisJob: Job? = null
+    private var loadPersistedSummaryJob: Job? = null
     private var totalDurationMs: Long = DEFAULT_TOTAL_DURATION_MS
     private var isAbLoopPlaying: Boolean = false
     private var lastEmittedErrorCode: Int = 0
@@ -788,6 +796,35 @@ class DiagnosisViewModel(
 
     init {
         acquireLease()
+        if (takeId.isNotBlank() && takeSummaryRepository != null) {
+            loadPersistedSummaryJob = viewModelScope.launch(Dispatchers.IO) {
+                val record = runCatching {
+                    takeSummaryRepository.loadSummary(takeId = takeId, mode = mode, songId = songId)
+                }.getOrNull() ?: return@launch
+                withContext(Dispatchers.Main.immediate) {
+                    if (_uiState.value is DiagnosisUiState.LoadingSkeleton) {
+                        val rejectReason = record.summary.tier0RejectReason
+                        if (record.summary.tier0Status == Tier0Status.REJECT && rejectReason != null) {
+                            _uiState.value = DiagnosisUiState.Tier0Rejected(
+                                rejectReason = rejectReason,
+                                actionHint = resolver.rejectGuidanceForReason(rejectReason).second,
+                            )
+                        } else {
+                            if (savedStateHandle.get<Int>(KEY_OCTAVE_SHIFT) == null) {
+                                savedStateHandle[KEY_OCTAVE_SHIFT] = record.summary.octaveShift
+                            }
+                            setReadySummary(
+                                summary = record.summary,
+                                totalDurationMs = record.summary.soloMetrics.voicedDurationMs.takeIf { it > 0L }
+                                    ?: DEFAULT_TOTAL_DURATION_MS,
+                                hasUserPcm = record.hasPcmAudio,
+                                hasSongAudio = record.hasSongAudio,
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fun setUiStarted(started: Boolean) {
@@ -850,6 +887,8 @@ class DiagnosisViewModel(
     ) {
         this.refRmsDbfs = refRmsDbfs
         this.userRmsDbfs = userRmsDbfs
+        loadPersistedSummaryJob?.cancel()
+        loadPersistedSummaryJob = null
         analysisJob?.cancel()
         analysisJob = viewModelScope.launch {
             val (result, bitmap) = withContext(Dispatchers.Default) {
@@ -907,6 +946,10 @@ class DiagnosisViewModel(
                 val ready = _uiState.value as? DiagnosisUiState.Ready ?: return
                 val nextPlaying = !ready.isPlaying
                 if (nextPlaying) {
+                    if (!ready.hasUserPcm) {
+                        _effects.trySend(UiEffect.ShowSnackbar("音声データが退避済みのため再生できません"))
+                        return
+                    }
                     lastEmittedErrorCode = 0
                     val started = startComparePlayback(0L)
                     if (started) {
@@ -965,6 +1008,10 @@ class DiagnosisViewModel(
                     stopPlaybackIfActive()
                     updateReady { it.copy(isPlaying = false) }
                 } else {
+                    if (!ready.hasUserPcm) {
+                        _effects.trySend(UiEffect.ShowSnackbar("音声データが退避済みのため再生できません"))
+                        return
+                    }
                     val loopRange = AbLoopClamp.clampFindingLoop(
                         startMs = finding.startMs,
                         endMs = finding.endMs,
@@ -1195,6 +1242,8 @@ class DiagnosisViewModel(
     }
 
     override fun onCleared() {
+        loadPersistedSummaryJob?.cancel()
+        loadPersistedSummaryJob = null
         analysisJob?.cancel()
         analysisJob = null
         stopPlaybackIfActive()
@@ -1547,3 +1596,73 @@ class SettingsViewModel(
         }
     }
 }
+
+// -----------------------------------------------------------------------------
+// GrowthViewModel
+// -----------------------------------------------------------------------------
+
+class GrowthViewModel(
+    controllerFactory: (kotlinx.coroutines.CoroutineScope) -> GrowthStateController,
+) : ViewModel() {
+    constructor(controller: GrowthStateController) : this({ controller })
+
+    private val controller: GrowthStateController = controllerFactory(viewModelScope)
+    val uiState: StateFlow<GrowthUiState> = controller.uiState
+    val effects: Flow<UiEffect> = controller.effects
+
+    fun refreshHistory() {
+        controller.refreshHistory()
+    }
+
+    fun onEvent(event: GrowthUiEvent) {
+        controller.onEvent(event)
+    }
+
+    override fun onCleared() {
+        controller.close()
+        super.onCleared()
+    }
+
+    companion object {
+        private const val LRU_INDEX_FILE_NAME = "lru_index.json"
+
+        fun factory(appContext: Context): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                val safeAppContext = appContext.applicationContext
+                return GrowthViewModel(
+                    controllerFactory = { scope ->
+                        createDefaultGrowthController(
+                            filesDir = safeAppContext.filesDir,
+                            scope = scope,
+                        )
+                    },
+                ) as T
+            }
+        }
+
+        fun createDefaultGrowthController(
+            filesDir: File,
+            scope: kotlinx.coroutines.CoroutineScope? = null,
+        ): GrowthStateController {
+            val layout = MiswolfStorageLayout(filesDir)
+            val leaseManager = ActiveTakeLeaseManager(layout)
+            val lruStore = JsonFileLruIndexStore(File(layout.rootDir, LRU_INDEX_FILE_NAME))
+            val lruManager = StorageLruManager(
+                leaseManager = leaseManager,
+                indexStore = lruStore,
+            )
+            val repository = TakeSummaryRepository(
+                layout = layout,
+                lruManager = lruManager,
+            )
+            return GrowthStateController(
+                repository = repository,
+                lruManager = lruManager,
+                scope = scope,
+                ioDispatcher = Dispatchers.IO,
+            )
+        }
+    }
+}
+

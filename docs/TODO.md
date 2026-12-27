@@ -52,8 +52,8 @@ Version: `1.2.0` (Detailed Design v1.1.0 Frozen)
   - 検証基準: 純粋 Kotlin JVM テスト 8スイート 69/69 PASS（`KaraokeImportAndSettingsTest` 14/14＋M2-02/M1-04 既存 55/55、並行削除・並行設定保存・10分超/不正 URI/BiDi 制御文字拒否・`cover.webp` 保護・有効 `checkpoint.json` 保護・非同期 FIFO 削除競合回帰含む）・`check_static_guardrails.py` 0違反・`check_licenses.py` PASS。
 - [x] M3-02: Sing（Karaoke モード: 1ページ完結 `4–8s` クランプ青/黄 2D Canvas＋白ハロー・CVD 二重符号化 RLE・`1.2s→0.5s` 実フレーズ連動ブレスキュー・任意 `.lrc` パーサ＆表示・下部片手ドック＋フォーカスバナー）と Diagnosis List（Karaoke Score / Compare タブ・Draw-phase `1024x128 ARGB_8888` 波形 `ImageBitmap`＋タップ/TalkBack シーク・3点 equal-power A/B クロスフェーダー＋RMS マッチング＋L/R トグル・`CorrectionDetail` 双方向リトライ＋`popUpTo<DiagnosisRoute>(inclusive=true)`）実装（5パネル独立監査＋全 Must-Fix 解消済）。
   - 検証基準: 純粋 Kotlin JVM テスト 9スイート 83/83 PASS（`M302KaraokeAndCompareTest` 14/14＋既存 69/69、30,000 フレーム解析＋1024 ピーク生成 `< 250ms` 予算検証・重複/長尺ノート正規化・`LrcParser` BiDi/UTF-8/512文字/オフセット境界・`SingCanvasFrameState` O(1) キャッシュ＆並行 `setGuideTrack`/`syncGuideWindow`・equal-power/RMS マッチング・Tier-0 伝播回帰含む）・`check_static_guardrails.py` 0違反・`check_licenses.py` PASS。
-- [ ] M3-03: Growth タブ実装（軽量解析サマリ JSON ベース推移グラフ、PCM 退避済みテイクの安全な履歴閲覧）。
-  - 検証基準: PCM のみ LRU 削除後も Growth 履歴と `baseline_source` が欠損しないこと。
+- [x] M3-03: Growth タブ実装（軽量解析サマリ `take_summary.json` リポジトリ＋原子的保存/境界検証、120点ダウンサンプリング＆1-draw-call バッチ描画対応 `GrowthTrendChart`、モード別フィルタ/ピン留めトグル/PCM 退避済みテイク安全閲覧対応 `GrowthScreen`、`DiagnosisViewModel` 永続サマリ復元＆PCM 欠損時再生ガード、`StorageLruManager` `enforceLock`＋`evictingKeys` 競合保護）（5パネル独立監査＋全 Must-Fix 解消済）。
+  - 検証基準: 純粋 Kotlin JVM テスト 10スイート 91/91 PASS（`GrowthHistoryAndLruSurvivalTest` 8/8＋既存 83/83、PCM のみ LRU 削除後の全 DTO/Solo・Karaoke 推移・`baseline_source` (`CALIBRATED`/`AUTO_INFERRED`/`FALLBACK`) 保持、`schema_version`/非文字列/NaN・Inf/パス不一致/BiDi タイトル境界、並行 `TogglePin`＋`enforceBudget()`＋`RefreshHistory` 競合耐性含む）・`check_static_guardrails.py` 0違反・`check_licenses.py` PASS。
 
 ## M4: 実機ハードニング・OSS 公開準備
 - [ ] M4-01: 複数実機（4GB/6GB+ RAM、有線/BT イヤホン、Android 10〜15）でのエンドツーエンド結合試験・熱スロットリング試験・アクセシビリティ検証（`48dp` タップ領域・色覚シミュレーション）。

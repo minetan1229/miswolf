@@ -3,16 +3,6 @@ package com.miswolf.app.ui.navigation
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.only
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -20,11 +10,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
@@ -33,6 +21,7 @@ import androidx.navigation.compose.composable
 import com.miswolf.app.storage.MiswolfStorageLayout
 import com.miswolf.app.ui.screens.CalibrationModal
 import com.miswolf.app.ui.screens.DiagnosisScreen
+import com.miswolf.app.ui.screens.GrowthScreen
 import com.miswolf.app.ui.screens.HomeScreen
 import com.miswolf.app.ui.screens.KaraokeScreen
 import com.miswolf.app.ui.screens.SettingsSheet
@@ -44,9 +33,9 @@ import com.miswolf.app.ui.state.SeparationBannerState
 import com.miswolf.app.ui.state.SeparationMiniBarAction
 import com.miswolf.app.ui.state.SingUiEvent
 import com.miswolf.app.ui.state.UiEffect
-import com.miswolf.app.ui.theme.MiswolfTokens
 import com.miswolf.app.ui.viewmodel.CalibrationViewModel
 import com.miswolf.app.ui.viewmodel.DiagnosisViewModel
+import com.miswolf.app.ui.viewmodel.GrowthViewModel
 import com.miswolf.app.ui.viewmodel.HomeViewModel
 import com.miswolf.app.ui.viewmodel.KaraokeViewModel
 import com.miswolf.app.ui.viewmodel.SettingsViewModel
@@ -87,6 +76,7 @@ fun MiswolfNavHost(
     val appContext = context.applicationContext
     val storageLayout = remember(appContext) { MiswolfStorageLayout(appContext.filesDir) }
     val karaokeFactory = remember(appContext) { KaraokeViewModel.factory(appContext) }
+    val growthFactory = remember(appContext) { GrowthViewModel.factory(appContext) }
     val settingsFactory = remember(appContext) { SettingsViewModel.factory(appContext) }
     val singFactory = remember(appContext) { SingViewModel.factory(appContext) }
     val diagnosisFactory = remember(appContext) { DiagnosisViewModel.factory(appContext) }
@@ -171,7 +161,26 @@ fun MiswolfNavHost(
         }
 
         composable<GrowthRoute> {
-            GrowthPlaceholderScreen()
+            val growthViewModel: GrowthViewModel = viewModel(factory = growthFactory)
+            val state by growthViewModel.uiState.collectAsStateWithLifecycle()
+            val lifecycleOwner = LocalLifecycleOwner.current
+
+            LaunchedEffect(lifecycleOwner, growthViewModel) {
+                lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                    growthViewModel.refreshHistory()
+                }
+            }
+
+            CollectUiEffects(
+                effects = growthViewModel.effects,
+                navController = navController,
+                onShowMessage = onShowMessage,
+            )
+
+            GrowthScreen(
+                state = state,
+                onEvent = growthViewModel::onEvent,
+            )
         }
 
         composable<SingRoute> {
@@ -364,39 +373,3 @@ private fun CollectUiEffects(
     }
 }
 
-@Composable
-fun GrowthPlaceholderScreen(modifier: Modifier = Modifier) {
-    val colors = MiswolfTokens.colors
-    val spacing = MiswolfTokens.spacing
-    val typography = MiswolfTokens.typography
-
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .windowInsetsPadding(
-                WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
-            )
-            .padding(
-                start = spacing.screenMargin,
-                end = spacing.screenMargin,
-                top = spacing.topBreathingMain,
-            ),
-        verticalArrangement = Arrangement.spacedBy(spacing.md),
-    ) {
-        Text(
-            text = "推移",
-            style = typography.display,
-            color = colors.ink,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.semantics { heading() },
-        )
-        Text(
-            text = "過去の計測履歴と変化を確認できます。",
-            style = typography.body,
-            color = colors.inkSecondary,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}

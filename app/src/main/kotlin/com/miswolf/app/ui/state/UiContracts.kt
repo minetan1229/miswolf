@@ -1,6 +1,7 @@
 package com.miswolf.app.ui.state
 
 import com.miswolf.app.ui.navigation.SingMode
+import com.miswolf.domain.contracts.BaselineSource
 import com.miswolf.domain.contracts.DiagnosisSummaryDto
 import com.miswolf.domain.contracts.FindingCategory
 import com.miswolf.domain.contracts.FindingDto
@@ -73,6 +74,7 @@ data class HistoryTakeItem(
     val primaryScore: Double,
     val hasPcmAudio: Boolean,
     val isPinned: Boolean = false,
+    val baselineSource: BaselineSource = BaselineSource.FALLBACK,
 )
 
 // -----------------------------------------------------------------------------

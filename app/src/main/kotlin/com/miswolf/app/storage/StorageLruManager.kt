@@ -140,6 +140,8 @@ class StorageLruManager(
     private val indexStore: LruIndexStore? = null,
 ) {
     private val lock = Any()
+    private val enforceLock = Any()
+    private val evictingKeys = HashSet<String>()
     private val entries = LinkedHashMap<String, LruEntry>()
 
     @Volatile
@@ -189,9 +191,20 @@ class StorageLruManager(
     fun setPinned(key: String, pinned: Boolean) {
         synchronized(lock) {
             val existing = entries[key] ?: return
+            if (pinned && key in evictingKeys) return
             entries[key] = existing.copy(isPinned = pinned)
             persistLocked()
         }
+    }
+
+    fun togglePinnedByTakeId(takeId: String): Boolean? = synchronized(lock) {
+        val existing = entries.values.firstOrNull {
+            it.kind == LruItemKind.USER_PCM && it.takeId == takeId && it.key !in evictingKeys
+        } ?: return@synchronized null
+        val nextPinned = !existing.isPinned
+        entries[existing.key] = existing.copy(isPinned = nextPinned)
+        persistLocked()
+        nextPinned
     }
 
     fun remove(key: String): LruEntry? = synchronized(lock) {
@@ -210,7 +223,7 @@ class StorageLruManager(
         entries.values.toList()
     }
 
-    fun enforceBudget(): LruEvictionReport {
+    fun enforceBudget(): LruEvictionReport = synchronized(enforceLock) {
         val evictedKeys = mutableListOf<String>()
         val skippedLeasedKeys = mutableListOf<String>()
         var bytesFreed = 0L
@@ -283,7 +296,7 @@ class StorageLruManager(
             }
         }
 
-        return LruEvictionReport(
+        LruEvictionReport(
             evictedKeys = evictedKeys,
             skippedLeasedKeys = skippedLeasedKeys,
             bytesFreed = bytesFreed,
@@ -294,31 +307,38 @@ class StorageLruManager(
     private fun tryEvictEntry(entry: LruEntry): Boolean {
         val current = synchronized(lock) {
             val latest = entries[entry.key]
-            if (latest == null || latest.isPinned) {
+            if (latest == null || latest.isPinned || entry.key in evictingKeys) {
                 return false
             }
+            evictingKeys.add(entry.key)
             latest
         }
 
-        val leaseKey = when (current.kind) {
-            LruItemKind.USER_PCM -> {
-                if (current.takeId != null) ActiveTakeLeaseManager.takeKey(current.takeId) else current.key
+        return try {
+            val leaseKey = when (current.kind) {
+                LruItemKind.USER_PCM -> {
+                    if (current.takeId != null) ActiveTakeLeaseManager.takeKey(current.takeId) else current.key
+                }
+                LruItemKind.SONG_LARGE_SET -> {
+                    if (current.songId != null) ActiveTakeLeaseManager.songKey(current.songId) else current.key
+                }
             }
-            LruItemKind.SONG_LARGE_SET -> {
-                if (current.songId != null) ActiveTakeLeaseManager.songKey(current.songId) else current.key
+
+            val result = leaseManager.twoPhaseDeleteAll(leaseKey, current.targetFiles)
+            val succeeded = result is TwoPhaseDeleteResult.Deleted || result is TwoPhaseDeleteResult.NotFound
+
+            if (succeeded) {
+                synchronized(lock) {
+                    entries.remove(current.key)
+                    persistLocked()
+                }
             }
-        }
-
-        val result = leaseManager.twoPhaseDeleteAll(leaseKey, current.targetFiles)
-        val succeeded = result is TwoPhaseDeleteResult.Deleted || result is TwoPhaseDeleteResult.NotFound
-
-        if (succeeded) {
+            succeeded
+        } finally {
             synchronized(lock) {
-                entries.remove(current.key)
-                persistLocked()
+                evictingKeys.remove(entry.key)
             }
         }
-        return succeeded
     }
 
     private fun persistLocked() {

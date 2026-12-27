@@ -544,10 +544,12 @@ private fun DiagnosisReadyContent(
                 MiswolfPrimaryButton(
                     text = "もう一度録音",
                     onClick = { onEvent(DiagnosisUiEvent.ClickRerecord) },
+                    enabled = state.hasSongAudio || state.summary.songId == null,
                     modifier = Modifier.weight(1f),
                 )
                 IconButton(
                     onClick = { onEvent(DiagnosisUiEvent.TogglePlayPause) },
+                    enabled = state.hasUserPcm || state.isPlaying,
                     modifier = Modifier.defaultMinSize(
                         minWidth = heights.touchTargetMin,
                         minHeight = heights.touchTargetMin,
@@ -558,7 +560,7 @@ private fun DiagnosisReadyContent(
                             if (state.isPlaying) R.drawable.ic_pause else R.drawable.ic_play,
                         ),
                         contentDescription = if (state.isPlaying) "一時停止" else "再生",
-                        tint = colors.ink,
+                        tint = if (state.hasUserPcm || state.isPlaying) colors.ink else colors.inkMuted,
                         modifier = Modifier.size(iconSize.lg),
                     )
                 }
