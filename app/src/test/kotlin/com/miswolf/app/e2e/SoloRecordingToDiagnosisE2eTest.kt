@@ -23,8 +23,8 @@ import java.nio.file.Files
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
@@ -79,7 +79,7 @@ class SoloRecordingToDiagnosisE2eTest {
         )
 
         vm.onEvent(SingUiEvent.ToggleRecording)
-        advanceUntilIdle()
+        runCurrent()
         assertTrue(vm.uiState.value.isRecording)
 
         pollReturnCode = 0
@@ -91,7 +91,7 @@ class SoloRecordingToDiagnosisE2eTest {
         assertEquals(4_800L, vm.frameState.latestDisplayFrame)
 
         vm.onEvent(SingUiEvent.ToggleRecording)
-        advanceUntilIdle()
+        runCurrent()
         assertFalse(vm.uiState.value.isRecording)
         val takeId = vm.savedStateTakeIdForTest()
         val captured = pendingStore.peek(takeId)

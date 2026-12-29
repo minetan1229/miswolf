@@ -120,6 +120,12 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = false
+            // miswolf only builds 64-bit native libraries (arm64-v8a, x86_64); strip 32-bit
+            // transitive AAR libraries from the universal APK so 16KB ELF alignment holds.
+            excludes += listOf(
+                "lib/armeabi-v7a/**",
+                "lib/x86/**",
+            )
         }
     }
 
