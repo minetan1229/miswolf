@@ -29,7 +29,7 @@ fun RecordAudioPermissionDialog(
         title = {
             Text(
                 text = "マイク権限が必要です",
-                style = typography.section,
+                style = typography.heading,
                 color = colors.ink,
             )
         },
@@ -51,7 +51,7 @@ fun RecordAudioPermissionDialog(
                 Text(
                     text = if (permanentlyDenied) "設定を開く" else "許可する",
                     style = typography.sub,
-                    color = colors.accent,
+                    color = colors.brand,
                 )
             }
         },

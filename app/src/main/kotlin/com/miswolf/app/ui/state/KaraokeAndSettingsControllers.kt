@@ -123,11 +123,11 @@ class KaraokeStateController(
             }
 
             is KaraokeUiEvent.OnModelOnnxSelected -> {
-                throw IllegalStateException("OnModelOnnxSelected must be dispatched via suspend onEvent()")
+                error("OnModelOnnxSelected must be dispatched via suspend onEvent()")
             }
 
             is KaraokeUiEvent.OnSafUriSelected -> {
-                throw IllegalStateException("OnSafUriSelected must be dispatched via suspend onEvent()")
+                error("OnSafUriSelected must be dispatched via suspend onEvent()")
             }
 
             KaraokeUiEvent.DismissImportError -> {

@@ -50,6 +50,8 @@ import com.miswolf.app.karaoke.LrcTrack
 import com.miswolf.app.karaoke.SafAudioMetadata
 import com.miswolf.app.nativebridge.AudioEngineGateway
 import com.miswolf.app.nativebridge.MwStatus
+import com.miswolf.domain.contracts.CalibrationProfileDto
+import com.miswolf.domain.contracts.VoiceBaselineDto
 import com.miswolf.app.nativebridge.NativeAudioEngineGateway
 import com.miswolf.app.nativebridge.RealtimePitchSlot
 import com.miswolf.app.storage.ActiveTakeLeaseManager
