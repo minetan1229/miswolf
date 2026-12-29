@@ -1,17 +1,21 @@
 package com.miswolf.app.storage
 
 import com.miswolf.app.diagnostics.DiagnosticRingLogger
+import com.miswolf.domain.contracts.CalibrationProfileDto
+import com.miswolf.domain.contracts.VoiceBaselineDto
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.double
 import kotlinx.serialization.json.float
+import kotlinx.serialization.json.floatOrNull
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import kotlinx.serialization.json.put
 import java.io.File
+import java.time.Instant
 import kotlin.math.roundToLong
 
 /**
@@ -27,17 +31,31 @@ data class CalibrationProfile(
     val latencyOffsetMs: Double,
     val floorClampRatio: Float,
     val updatedAtUtcMs: Long,
+    val chestBaseline: VoiceBaselineDto? = null,
+    val falsettoBaseline: VoiceBaselineDto? = null,
 ) {
     fun latencyOffsetSamples(targetSampleRateHz: Int = sampleRateHz): Long {
         val sr = targetSampleRateHz.coerceIn(8_000, 192_000)
         val clampedMs = if (latencyOffsetMs.isFinite()) latencyOffsetMs.coerceIn(MIN_LATENCY_MS, MAX_LATENCY_MS) else 0.0
+        val maxSamples = ((MAX_LATENCY_MS * sr) / 1000.0).roundToLong()
         return ((clampedMs * sr) / 1000.0).roundToLong()
-            .coerceIn(0L, ((MAX_LATENCY_MS * sr) / 1000.0).roundToLong())
+            .coerceIn(-maxSamples, maxSamples)
     }
 
+    fun toDto(engineSampleRateHz: Int = 48_000): CalibrationProfileDto = CalibrationProfileDto(
+        schemaVersion = 1,
+        routeFingerprint = routeKey,
+        calibratedAtUtc = Instant.ofEpochMilli(updatedAtUtcMs.coerceAtLeast(0L)).toString(),
+        noiseFloorDbfs = noiseFloorDbfs,
+        floorClampRatio = floorClampRatio,
+        latencyOffsetSamples = latencyOffsetSamples(engineSampleRateHz),
+        chestBaseline = chestBaseline,
+        falsettoBaseline = falsettoBaseline,
+    )
+
     companion object {
-        const val MIN_LATENCY_MS: Double = 0.0
-        const val MAX_LATENCY_MS: Double = 500.0
+        const val MIN_LATENCY_MS: Double = -1000.0
+        const val MAX_LATENCY_MS: Double = 1000.0
         const val MIN_NOISE_FLOOR_DBFS: Float = -120.0f
         const val MAX_NOISE_FLOOR_DBFS: Float = -10.0f
 
@@ -106,6 +124,8 @@ class JsonFileCalibrationProfileStore(
                                 put("latency_offset_ms", p.latencyOffsetMs)
                                 put("floor_clamp_ratio", p.floorClampRatio.toDouble())
                                 put("updated_at_utc_ms", p.updatedAtUtcMs)
+                                p.chestBaseline?.let { put("chest_baseline", encodeBaseline(it)) }
+                                p.falsettoBaseline?.let { put("falsetto_baseline", encodeBaseline(it)) }
                             },
                         )
                     }
@@ -145,6 +165,8 @@ class JsonFileCalibrationProfileStore(
                         val latencyMs = obj.getValue("latency_offset_ms").jsonPrimitive.double
                         val clampRatio = obj.getValue("floor_clamp_ratio").jsonPrimitive.float
                         val updatedAt = obj.getValue("updated_at_utc_ms").jsonPrimitive.long
+                        val chest = obj["chest_baseline"]?.let { runCatching { decodeBaseline(it.jsonObject) }.getOrNull() }
+                        val falsetto = obj["falsetto_baseline"]?.let { runCatching { decodeBaseline(it.jsonObject) }.getOrNull() }
                         val profile = sanitize(
                             CalibrationProfile(
                                 routeKey = key,
@@ -155,6 +177,8 @@ class JsonFileCalibrationProfileStore(
                                 latencyOffsetMs = latencyMs,
                                 floorClampRatio = clampRatio,
                                 updatedAtUtcMs = updatedAt,
+                                chestBaseline = chest,
+                                falsettoBaseline = falsetto,
                             ),
                         )
                         out[profile.routeKey] = profile
@@ -217,8 +241,45 @@ class JsonFileCalibrationProfileStore(
             noiseFloorDbfs = noise,
             latencyOffsetMs = latencyMs,
             floorClampRatio = clampRatio,
+            chestBaseline = sanitizeBaseline(profile.chestBaseline),
+            falsettoBaseline = sanitizeBaseline(profile.falsettoBaseline),
         )
     }
+
+    private fun sanitizeBaseline(baseline: VoiceBaselineDto?): VoiceBaselineDto? {
+        if (baseline == null) return null
+        val finiteCore = baseline.f0MedianMidi.isFinite() &&
+            baseline.f0P10Midi.isFinite() &&
+            baseline.f0P90Midi.isFinite() &&
+            baseline.hnrMedianDb.isFinite() &&
+            baseline.cppMedianDb.isFinite() &&
+            baseline.rmsMedianDbfs.isFinite()
+        if (!finiteCore || baseline.voicedDurationMs < 0L) return null
+        val safeH1H2 = baseline.h1H2MedianDb?.takeIf { it.isFinite() }
+        return baseline.copy(h1H2MedianDb = safeH1H2)
+    }
+
+    private fun encodeBaseline(b: VoiceBaselineDto): JsonObject = buildJsonObject {
+        put("f0_median_midi", b.f0MedianMidi.toDouble())
+        put("f0_p10_midi", b.f0P10Midi.toDouble())
+        put("f0_p90_midi", b.f0P90Midi.toDouble())
+        put("hnr_median_db", b.hnrMedianDb.toDouble())
+        put("cpp_median_db", b.cppMedianDb.toDouble())
+        b.h1H2MedianDb?.takeIf { it.isFinite() }?.let { put("h1_h2_median_db", it.toDouble()) }
+        put("rms_median_dbfs", b.rmsMedianDbfs.toDouble())
+        put("voiced_duration_ms", b.voicedDurationMs)
+    }
+
+    private fun decodeBaseline(obj: JsonObject): VoiceBaselineDto = VoiceBaselineDto(
+        f0MedianMidi = obj.getValue("f0_median_midi").jsonPrimitive.float,
+        f0P10Midi = obj.getValue("f0_p10_midi").jsonPrimitive.float,
+        f0P90Midi = obj.getValue("f0_p90_midi").jsonPrimitive.float,
+        hnrMedianDb = obj.getValue("hnr_median_db").jsonPrimitive.float,
+        cppMedianDb = obj.getValue("cpp_median_db").jsonPrimitive.float,
+        h1H2MedianDb = obj["h1_h2_median_db"]?.jsonPrimitive?.floatOrNull,
+        rmsMedianDbfs = obj.getValue("rms_median_dbfs").jsonPrimitive.float,
+        voicedDurationMs = obj.getValue("voiced_duration_ms").jsonPrimitive.long,
+    )
 
     companion object {
         private const val TAG = "CalibrationProfileStore"

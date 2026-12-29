@@ -932,6 +932,18 @@ MwStatus AudioEngineSession::run_calibration_phase_on_control(int32_t phase, flo
         return static_cast<MwStatus>(open_st);
     }
 
+    const int32_t actual_in_sr = backend_->actual_input_sample_rate();
+    const int32_t actual_out_sr = cfg.enable_output ? backend_->actual_output_sample_rate() : kDefaultAudioSampleRateHz;
+    if (actual_in_sr < 8000 || actual_in_sr > 192000 ||
+        (cfg.enable_output &&
+         (actual_in_sr != kDefaultAudioSampleRateHz || actual_out_sr != kDefaultAudioSampleRateHz))) {
+        backend_->close();
+        mixer_.close_all();
+        session_state_.store(static_cast<uint8_t>(SessionState::Idle), std::memory_order_release);
+        active_mode_.store(static_cast<uint8_t>(ActiveMode::None), std::memory_order_release);
+        return MW_ERR_AUDIO_OPEN_FAILED;
+    }
+
     playback_active_.store(cfg.enable_output, std::memory_order_release);
     int32_t start_st = backend_->start();
     if (start_st != MW_OK) {
@@ -945,16 +957,23 @@ MwStatus AudioEngineSession::run_calibration_phase_on_control(int32_t phase, flo
 
     session_state_.store(static_cast<uint8_t>(SessionState::Running), std::memory_order_release);
 
-    // Collect target_samples from recording_spsc_ with a generous timeout.
+    const size_t capture_target_samples =
+        (actual_in_sr == kDefaultAudioSampleRateHz)
+            ? target_samples
+            : static_cast<size_t>(std::ceil(static_cast<double>(target_samples) *
+                                            static_cast<double>(actual_in_sr) /
+                                            static_cast<double>(kDefaultAudioSampleRateHz)));
+
+    // Collect capture_target_samples from recording_spsc_ with a generous timeout.
     std::vector<float> captured;
-    captured.reserve(target_samples);
+    captured.reserve(capture_target_samples);
     std::array<int16_t, 2048> tmp_i16{};
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
 
-    while (captured.size() < target_samples &&
+    while (captured.size() < capture_target_samples &&
            !shutdown_started_.load(std::memory_order_acquire) &&
            backend_->is_running()) {
-        const size_t want = std::min(tmp_i16.size(), target_samples - captured.size());
+        const size_t want = std::min(tmp_i16.size(), capture_target_samples - captured.size());
         const size_t got = recording_spsc_.pop_samples(tmp_i16.data(), want);
         if (got > 0u) {
             for (size_t i = 0; i < got; ++i) {
@@ -978,24 +997,44 @@ MwStatus AudioEngineSession::run_calibration_phase_on_control(int32_t phase, flo
     if (shutdown_started_.load(std::memory_order_acquire)) {
         return MW_ERR_CANCELLED;
     }
-    if (captured.size() < target_samples) {
+    if (captured.size() < capture_target_samples) {
         return MW_ERR_AUDIO_DISCONNECTED;
+    }
+
+    std::vector<float> analysis_48k;
+    const float* analysis_ptr = captured.data();
+    size_t analysis_len = captured.size();
+    if (actual_in_sr != kDefaultAudioSampleRateHz) {
+        analysis_48k.resize(target_samples);
+        const double ratio = static_cast<double>(actual_in_sr) / static_cast<double>(kDefaultAudioSampleRateHz);
+        const size_t max_idx = captured.size() - 1u;
+        for (size_t i = 0; i < target_samples; ++i) {
+            const double src_pos = static_cast<double>(i) * ratio;
+            const size_t idx0 = std::min(static_cast<size_t>(src_pos), max_idx);
+            const size_t idx1 = std::min(idx0 + 1u, max_idx);
+            const double frac = src_pos - static_cast<double>(idx0);
+            analysis_48k[i] = static_cast<float>(
+                static_cast<double>(captured[idx0]) * (1.0 - frac) +
+                static_cast<double>(captured[idx1]) * frac);
+        }
+        analysis_ptr = analysis_48k.data();
+        analysis_len = analysis_48k.size();
     }
 
     CalibrationMetrics metrics{};
     MwStatus st = MW_OK;
     if (cphase == CalibrationPhase::SILENCE_NOISE_FLOOR) {
-        st = analyze_phase1_noise_floor(captured.data(), captured.size(), &metrics);
+        st = analyze_phase1_noise_floor(analysis_ptr, analysis_len, &metrics);
     } else if (cphase == CalibrationPhase::LATENCY_LOOPBACK) {
         st = analyze_phase2_latency_gcc_phat(
             chirp_ref.data(),
             chirp_ref.size(),
-            captured.data() + kCalibrationLoopbackPreRollSamples,
+            analysis_ptr + kCalibrationLoopbackPreRollSamples,
             kCalibrationLoopbackWindowSamples,
             &metrics);
     } else {
         st = analyze_phase34_voice_baseline(
-            captured.data(), captured.size(), cphase, noise_floor_dbfs_, &metrics);
+            analysis_ptr, analysis_len, cphase, noise_floor_dbfs_, &metrics);
     }
     metrics.to_array(out_metrics);
     return st;
@@ -1364,6 +1403,9 @@ MwStatus AudioEngineSession::handle_command(const Command& cmd) {
             preroll_skip_remaining_ = (is_karaoke && latency_offset_samples_ > 0)
                                           ? latency_offset_samples_
                                           : 0;
+            preroll_pad_remaining_ = (is_karaoke && latency_offset_samples_ < 0)
+                                         ? (-latency_offset_samples_)
+                                         : 0;
 
             {
                 std::lock_guard<std::mutex> lock(pending_mu_);
@@ -1836,6 +1878,16 @@ void AudioEngineSession::process_48k_samples(const float* samples, size_t count,
         return;
     }
 
+    if (preroll_pad_remaining_ > 0) {
+        std::array<float, 512> zeros{};
+        while (preroll_pad_remaining_ > 0) {
+            const size_t batch = static_cast<size_t>(
+                std::min<int64_t>(preroll_pad_remaining_, static_cast<int64_t>(zeros.size())));
+            emit_48k_samples(zeros.data(), batch, false);
+            preroll_pad_remaining_ -= static_cast<int64_t>(batch);
+        }
+    }
+
     size_t offset = 0u;
     if (preroll_skip_remaining_ > 0) {
         const size_t skip = static_cast<size_t>(std::min<int64_t>(
@@ -1847,8 +1899,10 @@ void AudioEngineSession::process_48k_samples(const float* samples, size_t count,
         }
     }
 
-    const float* ptr = samples + offset;
-    const size_t n = count - offset;
+    emit_48k_samples(samples + offset, count - offset, discontinuity);
+}
+
+void AudioEngineSession::emit_48k_samples(const float* ptr, size_t n, bool discontinuity) {
 
     // Push 48kHz mono I16 to IoThread SPSC for user.pcm persistence.
     if (record_to_disk_.load(std::memory_order_acquire)) {

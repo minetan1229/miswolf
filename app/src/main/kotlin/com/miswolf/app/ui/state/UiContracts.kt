@@ -279,6 +279,8 @@ data class CalibrationUiState(
 )
 
 sealed interface CalibrationUiEvent {
+    data class SelectPhase(val phase: CalibrationPhase) : CalibrationUiEvent
+    data object NextPhase : CalibrationUiEvent
     data class StartPhase(val phase: CalibrationPhase) : CalibrationUiEvent
     data object SkipOptionalPhase : CalibrationUiEvent
     data class UpdateManualLatency(val offsetSamples: Long) : CalibrationUiEvent

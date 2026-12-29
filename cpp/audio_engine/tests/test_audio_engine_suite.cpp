@@ -389,11 +389,11 @@ void run_calibration_and_metronome() {
     REQUIRE(std::fabs(m1.noise_floor_dbfs - (-120.0f)) < 0.1f);
     REQUIRE(m1.floor_clamp_ratio > 0.99f);
 
-    // Phase 3: < 500ms voiced returns MW_OK with zeroed metrics (DD-3 §6.3)
+    // Phase 3: < 500ms voiced returns MW_ERR_CALIBRATION_LOW_SNR with zeroed pitch metrics
     miswolf::CalibrationMetrics m3_short{};
     REQUIRE(miswolf::analyze_phase34_voice_baseline(
                 dead_sil.data(), dead_sil.size(), miswolf::CalibrationPhase::CHEST_BASELINE, -75.0f, &m3_short) ==
-            miswolf::MW_OK);
+            miswolf::MW_ERR_CALIBRATION_LOW_SNR);
     REQUIRE(m3_short.voiced_duration_ms == 0.0f);
     REQUIRE(m3_short.f0_median_midi == 0.0f);
 
@@ -558,6 +558,38 @@ void run_offline_jobs_and_take() {
                 9005u, take_pcm.string(), -75.0f, false,
                 direct_buf.data(), direct_buf.size(), &written_off) == miswolf::MW_OK);
     REQUIRE(written_off == written_fast);
+
+    // 5. Negative latency offset zero-padding in Karaoke mode (DD-3 §6.2)
+    constexpr int64_t kNegPad = 960;
+    REQUIRE(sess->apply_calibration(-60.0f, -kNegPad) == miswolf::MW_OK);
+    const auto neg_pcm = tmp / "take_user_neg.pcm";
+    REQUIRE(sess->start_karaoke(
+                (tmp / "inst.pcm").string(),
+                (tmp / "ref_vocal.pcm").string(),
+                neg_pcm.string(),
+                0) == miswolf::MW_OK);
+    std::vector<int16_t> tone_i16(4800u, 8000);
+    std::vector<int16_t> out_stereo(480u * 2u, 0);
+    for (size_t off = 0; off < tone_i16.size(); off += 480u) {
+        REQUIRE(mock->pump_duplex(tone_i16.data() + off, out_stereo.data(), 480) == miswolf::MW_OK);
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    int64_t neg_counts[4]{};
+    float neg_ratios[6]{};
+    REQUIRE(sess->stop_and_finalize(neg_counts, neg_ratios) == miswolf::MW_OK);
+    REQUIRE(neg_counts[0] == static_cast<int64_t>(tone_i16.size()) + kNegPad);
+    {
+        std::vector<int16_t> dumped(static_cast<size_t>(neg_counts[0]), -1);
+        int fd = ::open(neg_pcm.c_str(), O_RDONLY);
+        REQUIRE(fd >= 0);
+        const ssize_t nbytes = ::read(fd, dumped.data(), dumped.size() * sizeof(int16_t));
+        ::close(fd);
+        REQUIRE(nbytes == static_cast<ssize_t>(dumped.size() * sizeof(int16_t)));
+        for (size_t i = 0; i < static_cast<size_t>(kNegPad); ++i) {
+            REQUIRE(dumped[i] == 0);
+        }
+        REQUIRE(dumped[static_cast<size_t>(kNegPad)] > 1000);
+    }
 
     sess.reset();
     miswolf::HandleTable::global().destroy(h);

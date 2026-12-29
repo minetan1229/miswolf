@@ -355,6 +355,8 @@ class SingViewModel(
 
     @Volatile
     private var lastLyricLine: String? = null
+    @Volatile
+    private var activeCalibrationDto: CalibrationProfileDto? = null
 
     private val route: SingRoute? = runCatching { savedStateHandle.toRoute<SingRoute>() }.getOrNull()
     private val initialMode: SingMode = route?.mode ?: readSavedMode()
@@ -762,6 +764,7 @@ class SingViewModel(
                 }
                 engineHandle = created
             }
+            activeCalibrationDto = loadedProfile?.toDto(SAMPLE_RATE_HZ)
             if (engineHandle != 0L && loadedProfile != null) {
                 gateway.applyCalibration(
                     handle = engineHandle,
@@ -831,6 +834,7 @@ class SingViewModel(
             withContext(Dispatchers.Main.immediate) {
                 if (status != MwStatus.OK) {
                     activeUserPcmPath = null
+                    activeCalibrationDto = null
                     audioFocusAbandoner?.invoke()
                     releaseLeaseSynchronously()
                     exclusivityCoordinator?.let { coord ->
@@ -860,6 +864,7 @@ class SingViewModel(
         val userPcmPathSnapshot = activeUserPcmPath
         val btMicSnapshot = _uiState.value.btMicWarning
         val startFrameSnapshot = recordingStartFrame
+        val calibrationSnapshot = activeCalibrationDto
 
         controlJob?.cancel()
         controlJob = viewModelScope.launch(controlDispatcher) {
@@ -890,11 +895,13 @@ class SingViewModel(
                         noiseFloorDbfs = ratiosSnapshot[4],
                         floorClampRatio = ratiosSnapshot[5],
                         isBtMic = btMicSnapshot,
+                        calibration = calibrationSnapshot,
                     ),
                 )
             }
             withContext(Dispatchers.Main.immediate) {
                 activeUserPcmPath = null
+                activeCalibrationDto = null
                 audioFocusAbandoner?.invoke()
                 releaseLeaseSynchronously()
                 _uiState.update { it.copy(isRecording = false) }
@@ -1828,13 +1835,63 @@ class CalibrationViewModel(
     private val _effects = Channel<UiEffect>(Channel.BUFFERED)
     val effects: Flow<UiEffect> = _effects.receiveAsFlow()
 
+    init {
+        val store = calibrationStore
+        if (store != null) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val snap = routeSnapshotProvider() ?: return@launch
+                val saved = runCatching { store.load(snap.compositeRouteKey()) }.getOrNull() ?: return@launch
+                _uiState.update { current ->
+                    current.copy(
+                        noiseFloorDbfs = saved.noiseFloorDbfs,
+                        floorClampRatio = saved.floorClampRatio,
+                        latencyOffsetSamples = saved.latencyOffsetSamples(SAMPLE_RATE_HZ),
+                        chestBaseline = saved.chestBaseline,
+                        falsettoBaseline = saved.falsettoBaseline,
+                    )
+                }
+            }
+        }
+    }
+
     fun onEvent(event: CalibrationUiEvent) {
         when (event) {
+            is CalibrationUiEvent.SelectPhase -> {
+                if (_uiState.value.phaseStatus is CalibrationPhaseStatus.Running) return
+                _uiState.update {
+                    it.copy(
+                        currentPhase = event.phase,
+                        phaseStatus = CalibrationPhaseStatus.Idle,
+                    )
+                }
+            }
+
+            CalibrationUiEvent.NextPhase -> {
+                if (_uiState.value.phaseStatus is CalibrationPhaseStatus.Running) return
+                val next = nextPhaseAfter(_uiState.value.currentPhase) ?: return
+                _uiState.update {
+                    it.copy(
+                        currentPhase = next,
+                        phaseStatus = CalibrationPhaseStatus.Idle,
+                    )
+                }
+            }
+
             is CalibrationUiEvent.StartPhase -> runPhase(event.phase)
 
             CalibrationUiEvent.SkipOptionalPhase -> {
+                if (_uiState.value.phaseStatus is CalibrationPhaseStatus.Running) return
                 val current = _uiState.value.currentPhase
                 when (current) {
+                    CalibrationPhase.LATENCY_LOOPBACK -> {
+                        _uiState.update {
+                            it.copy(
+                                currentPhase = CalibrationPhase.CHEST_BASELINE,
+                                phaseStatus = CalibrationPhaseStatus.Skipped,
+                            )
+                        }
+                    }
+
                     CalibrationPhase.CHEST_BASELINE -> {
                         _uiState.update {
                             it.copy(
@@ -1848,10 +1905,9 @@ class CalibrationViewModel(
                         _uiState.update {
                             it.copy(phaseStatus = CalibrationPhaseStatus.Skipped)
                         }
-                        applyCalibration()
                     }
 
-                    else -> Unit
+                    CalibrationPhase.SILENCE_NOISE_FLOOR -> Unit
                 }
             }
 
@@ -1866,6 +1922,38 @@ class CalibrationViewModel(
                 _effects.trySend(UiEffect.NavigateBack)
             }
         }
+    }
+
+    private fun nextPhaseAfter(phase: CalibrationPhase): CalibrationPhase? = when (phase) {
+        CalibrationPhase.SILENCE_NOISE_FLOOR -> CalibrationPhase.LATENCY_LOOPBACK
+        CalibrationPhase.LATENCY_LOOPBACK -> CalibrationPhase.CHEST_BASELINE
+        CalibrationPhase.CHEST_BASELINE -> CalibrationPhase.FALSETTO_BASELINE
+        CalibrationPhase.FALSETTO_BASELINE -> null
+    }
+
+    private fun parseVoiceBaseline(phase: CalibrationPhase): VoiceBaselineDto? {
+        val f0Med = metricsBuffer[3]
+        val f0P10 = metricsBuffer[4]
+        val f0P90 = metricsBuffer[5]
+        val hnr = metricsBuffer[6]
+        val cpp = metricsBuffer[7]
+        val h1h2 = metricsBuffer[8]
+        val rms = metricsBuffer[9]
+        val voicedMsF = metricsBuffer[10]
+        val allFinite = f0Med.isFinite() && f0P10.isFinite() && f0P90.isFinite() &&
+            hnr.isFinite() && cpp.isFinite() && rms.isFinite() && voicedMsF.isFinite()
+        val voicedMs = if (voicedMsF.isFinite()) voicedMsF.toLong() else 0L
+        if (!allFinite || voicedMs < MIN_BASELINE_VOICED_MS) return null
+        return VoiceBaselineDto(
+            f0MedianMidi = f0Med,
+            f0P10Midi = f0P10,
+            f0P90Midi = f0P90,
+            hnrMedianDb = hnr,
+            cppMedianDb = cpp,
+            h1H2MedianDb = if (phase == CalibrationPhase.CHEST_BASELINE && h1h2.isFinite()) h1h2 else null,
+            rmsMedianDbfs = rms,
+            voicedDurationMs = voicedMs,
+        )
     }
 
     private fun runPhase(phase: CalibrationPhase) {
@@ -1918,15 +2006,40 @@ class CalibrationViewModel(
                                 )
                             }
 
-                            CalibrationPhase.CHEST_BASELINE,
-                            CalibrationPhase.FALSETTO_BASELINE,
-                            -> current.copy(phaseStatus = CalibrationPhaseStatus.Succeeded)
+                            CalibrationPhase.CHEST_BASELINE -> {
+                                val baseline = parseVoiceBaseline(phase)
+                                if (baseline != null) {
+                                    current.copy(
+                                        phaseStatus = CalibrationPhaseStatus.Succeeded,
+                                        chestBaseline = baseline,
+                                    )
+                                } else {
+                                    current.copy(phaseStatus = CalibrationPhaseStatus.LowSnrFallback)
+                                }
+                            }
+
+                            CalibrationPhase.FALSETTO_BASELINE -> {
+                                val baseline = parseVoiceBaseline(phase)
+                                if (baseline != null) {
+                                    current.copy(
+                                        phaseStatus = CalibrationPhaseStatus.Succeeded,
+                                        falsettoBaseline = baseline,
+                                    )
+                                } else {
+                                    current.copy(phaseStatus = CalibrationPhaseStatus.LowSnrFallback)
+                                }
+                            }
                         }
                     }
                 }
 
                 MwStatus.ERR_CALIBRATION_LOW_SNR -> {
-                    val hint = resolver.recoveryHintForStatus(status)
+                    val hint = when (phase) {
+                        CalibrationPhase.CHEST_BASELINE,
+                        CalibrationPhase.FALSETTO_BASELINE,
+                        -> "有声区間が短いため基準値を計測できませんでした。もう少し大きく長く発声して再計測してください。"
+                        else -> resolver.recoveryHintForStatus(status)
+                    }
                     logger.warn(TAG, "Calibration phase $phase low SNR: $hint")
                     _uiState.update { it.copy(phaseStatus = CalibrationPhaseStatus.LowSnrFallback) }
                     _effects.trySend(UiEffect.ShowSnackbar(hint))
@@ -1987,6 +2100,8 @@ class CalibrationViewModel(
                         latencyOffsetMs = CalibrationProfile.samplesToClampedMs(state.latencyOffsetSamples, SAMPLE_RATE_HZ),
                         floorClampRatio = state.floorClampRatio,
                         updatedAtUtcMs = System.currentTimeMillis(),
+                        chestBaseline = state.chestBaseline,
+                        falsettoBaseline = state.falsettoBaseline,
                     )
                     runCatching { store.save(profile) }.onFailure { err ->
                         logger.warn(TAG, "Failed to persist calibration profile: ${err.message}")
@@ -2018,6 +2133,7 @@ class CalibrationViewModel(
 
     companion object {
         private const val TAG = "CalibrationViewModel"
+        private const val MIN_BASELINE_VOICED_MS = 500L
 
         fun factory(appContext: Context): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")

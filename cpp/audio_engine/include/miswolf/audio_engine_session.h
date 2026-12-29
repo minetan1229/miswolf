@@ -373,6 +373,7 @@ private:
     MwStatus stop_active_session_internal(int64_t out_counts[4], float out_ratios[6], bool is_auto_stop);
     void drain_input_spsc_to_dsp(bool final_drain);
     void process_48k_samples(const float* samples, size_t count, bool discontinuity);
+    void emit_48k_samples(const float* ptr, size_t n, bool discontinuity);
     void flush_user_pcm_buffer_locked(bool do_fsync) noexcept;
     bool open_user_pcm_file(const std::string& path);
     void close_user_pcm_file(bool do_fsync) noexcept;
@@ -398,6 +399,7 @@ private:
     int64_t start_media_frame_ = 0;
     int32_t input_sample_rate_ = kDefaultAudioSampleRateHz;
     int64_t preroll_skip_remaining_ = 0;
+    int64_t preroll_pad_remaining_ = 0;
 
     // Auto-stop idempotency cache (DD-3 §2.2)
     bool has_pending_finalized_stats_ = false;

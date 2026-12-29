@@ -301,7 +301,9 @@ MwStatus analyze_phase34_voice_baseline(const float* samples,
 
     if (voiced_ms < kCalibrationMinBaselineVoicedMs) {
         out_metrics->clear();
-        return MW_OK;
+        out_metrics->noise_floor_dbfs = noise_floor_dbfs;
+        out_metrics->voiced_duration_ms = voiced_ms;
+        return MW_ERR_CALIBRATION_LOW_SNR;
     }
 
     std::sort(f0_vals.begin(), f0_vals.end());
