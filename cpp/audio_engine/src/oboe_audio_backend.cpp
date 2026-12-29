@@ -82,6 +82,17 @@ public:
                 close();
                 return MW_ERR_AUDIO_OPEN_FAILED;
             }
+            if (output_stream_->getSampleRate() != config.sample_rate_hz && config.low_latency) {
+                output_stream_->close();
+                output_stream_.reset();
+                out_builder.setPerformanceMode(oboe::PerformanceMode::None)
+                    ->setSharingMode(oboe::SharingMode::Shared);
+                r = out_builder.openStream(output_stream_);
+                if (r != oboe::Result::OK || output_stream_ == nullptr) {
+                    close();
+                    return MW_ERR_AUDIO_OPEN_FAILED;
+                }
+            }
             actual_out_sr_.store(output_stream_->getSampleRate(), std::memory_order_relaxed);
         }
 
