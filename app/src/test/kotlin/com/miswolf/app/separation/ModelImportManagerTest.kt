@@ -131,7 +131,7 @@ class ModelImportManagerTest {
         )
 
         assertTrue(result is ModelImportResult.Failure)
-        assertEquals(SeparationStatus.ERR_IO, (result as ModelImportResult.Failure).statusCode)
+        assertEquals(SeparationStatus.ERR_IO_FAILED, (result as ModelImportResult.Failure).statusCode)
     }
 
     @Test

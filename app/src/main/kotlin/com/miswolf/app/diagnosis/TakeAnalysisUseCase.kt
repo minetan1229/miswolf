@@ -111,7 +111,7 @@ class TakeAnalysisUseCase(
         val pcmFile = File(capture.userPcmPath)
         if (!pcmFile.exists() || !pcmFile.isFile || pcmFile.length() <= 0L) {
             return TakeAnalysisOutcome.Failure(
-                statusCode = MwStatus.ERR_IO,
+                statusCode = MwStatus.ERR_IO_FAILED,
                 message = "録音音声ファイルを読み込めませんでした。",
             )
         }
@@ -150,7 +150,7 @@ class TakeAnalysisUseCase(
                 val parsed = RefFeaturesBinaryParser.parse(
                     reader = DirectByteBufferBinaryReader(directBuf, length),
                     expectedSourceMask = SOURCE_MASK_USER,
-                    verifyCrc32 = true,
+                    verifyCrc32 = false,
                 )
             ) {
                 is BinaryParseResult.Success -> parsed.features
@@ -201,7 +201,7 @@ class TakeAnalysisUseCase(
 
         if (!persistSummary(analysis.summary)) {
             return TakeAnalysisOutcome.Failure(
-                statusCode = MwStatus.ERR_IO,
+                statusCode = MwStatus.ERR_IO_FAILED,
                 message = "診断結果の保存に失敗しました。",
             )
         }

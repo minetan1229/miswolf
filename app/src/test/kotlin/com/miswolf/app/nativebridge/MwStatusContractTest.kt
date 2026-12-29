@@ -16,7 +16,7 @@ class MwStatusContractTest {
         )
         assertNotEquals(MwStatus.ERR_BUSY, MwStatus.ERR_INVALID_STATE)
         assertNotEquals(MwStatus.ERR_AUDIO_TIMEOUT, MwStatus.ERR_AUDIO_DISCONNECTED)
-        assertNotEquals(MwStatus.ERR_DISK_FULL, MwStatus.ERR_IO)
+        assertNotEquals(MwStatus.ERR_DISK_FULL, MwStatus.ERR_IO_FAILED)
     }
 
     @Test

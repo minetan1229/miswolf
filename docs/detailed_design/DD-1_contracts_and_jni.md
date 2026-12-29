@@ -146,17 +146,20 @@ C++ ヘッダ必須 `static_assert`:
 | `-103` | `MW_ERR_BUFFER_TOO_SMALL` | バッファ/配列長不足 | リトライ不可・エラーログ記録 |
 | `-104` | `MW_ERR_SONG_TOO_LONG` | 10分超過 | インポート拒否ダイアログ表示 |
 | `-105` | `MW_ERR_CANCELLED` | ユーザーキャンセル | 途中一時ファイル削除・正常中断 |
+| `-106` | `MW_ERR_BUSY` | 処理競合 / 実行中 | 進行中処理の完了待ち・多重起動抑止 |
 | `-201` | `MW_ERR_AUDIO_OPEN_FAILED` | Oboe 起動失敗 | マイク権限/経路確認案内 |
 | `-202` | `MW_ERR_AUDIO_DISCONNECTED` | デバイス切断 | 安全停止＋録音確定/再試行案内 |
 | `-203` | `MW_ERR_AUDIO_FOCUS_LOST` | フォーカス喪失 | 安全停止 |
 | `-204` | `MW_ERR_AUDIO_ZERO_SILENCE` | 500ms 連続ゼロ無音 | 安全停止＋マイク/ミュート確認案内 |
-| `-205` | `MW_ERR_CALIBRATION_LOW_SNR` | Phase 2 遅延自動計測不可 | 手動メトロノームスライダーへフォールバック |
+| `-205` | `MW_ERR_CALIBRATION_LOW_SNR` | Phase 2 遅延自動計測不可 / Phase 3・4 有声不足 | 手動調整または再計測・スキップ案内 |
+| `-206` | `MW_ERR_AUDIO_TIMEOUT` | 音声デバイス応答タイムアウト | 安全停止＋接続確認・再試行案内 |
 | `-301` | `MW_ERR_CRC_MISMATCH` | CRC32 不一致 | `ref_features.bin` オンデマンド再生成 |
 | `-302` | `MW_ERR_VERSION_MISMATCH` | バージョン不一致 | `ref_features.bin` オンデマンド再生成 |
 | `-303` | `MW_ERR_NON_FINITE_DETECTED` | NaN/Inf 検出 | サニタイズ＋Tier-0 棄却 |
 | `-304` | `MW_ERR_FORMAT_CORRUPT` | ヘッダ/セクション破損 | `ref_features.bin` オンデマンド再生成 |
 | `-401` | `MW_ERR_IO_FAILED` | ファイル I/O 失敗 | 空き容量/再試行案内 |
 | `-402` | `MW_ERR_OUT_OF_MEMORY` | メモリ確保失敗 | ONNX 解放後リトライまたは中止 |
+| `-403` | `MW_ERR_DISK_FULL` | ストレージ空き容量不足 | 一時ファイル削除・容量確保案内 |
 | `-500` | `MW_ERR_INTERNAL` | 想定外内部例外 | 安全停止＋診断ログ記録 |
 
 ### 4.3 JNI 関数一覧（`app` 層 `NativeBridge` のみ公開・`core-domain` 非露出）

@@ -3,24 +3,50 @@ package com.miswolf.domain.contracts
 import java.util.zip.CRC32
 
 object MwStatus {
-    const val OK = 0
-    const val ERR_INVALID_ARG = -101
-    const val ERR_INVALID_STATE = -102
-    const val ERR_BUFFER_TOO_SMALL = -103
-    const val ERR_SONG_TOO_LONG = -104
-    const val ERR_CANCELLED = -105
-    const val ERR_AUDIO_OPEN_FAILED = -201
-    const val ERR_AUDIO_DISCONNECTED = -202
-    const val ERR_AUDIO_FOCUS_LOST = -203
-    const val ERR_AUDIO_ZERO_SILENCE = -204
-    const val ERR_CALIBRATION_LOW_SNR = -205
-    const val ERR_CRC_MISMATCH = -301
-    const val ERR_VERSION_MISMATCH = -302
-    const val ERR_NON_FINITE_DETECTED = -303
-    const val ERR_FORMAT_CORRUPT = -304
-    const val ERR_IO_FAILED = -401
-    const val ERR_OUT_OF_MEMORY = -402
-    const val ERR_INTERNAL = -500
+    const val OK: Int = 0
+    const val ERR_INVALID_ARG: Int = -101
+    const val ERR_INVALID_STATE: Int = -102
+    const val ERR_BUFFER_TOO_SMALL: Int = -103
+    const val ERR_SONG_TOO_LONG: Int = -104
+    const val ERR_CANCELLED: Int = -105
+    const val ERR_BUSY: Int = -106
+    const val ERR_AUDIO_OPEN_FAILED: Int = -201
+    const val ERR_AUDIO_DISCONNECTED: Int = -202
+    const val ERR_AUDIO_FOCUS_LOST: Int = -203
+    const val ERR_AUDIO_ZERO_SILENCE: Int = -204
+    const val ERR_CALIBRATION_LOW_SNR: Int = -205
+    const val ERR_AUDIO_TIMEOUT: Int = -206
+    const val ERR_CRC_MISMATCH: Int = -301
+    const val ERR_VERSION_MISMATCH: Int = -302
+    const val ERR_NON_FINITE_DETECTED: Int = -303
+    const val ERR_FORMAT_CORRUPT: Int = -304
+    const val ERR_IO_FAILED: Int = -401
+    const val ERR_OUT_OF_MEMORY: Int = -402
+    const val ERR_DISK_FULL: Int = -403
+    const val ERR_INTERNAL: Int = -500
+
+    fun allErrorCodes(): List<Int> = listOf(
+        ERR_INVALID_ARG,
+        ERR_INVALID_STATE,
+        ERR_BUFFER_TOO_SMALL,
+        ERR_SONG_TOO_LONG,
+        ERR_CANCELLED,
+        ERR_BUSY,
+        ERR_AUDIO_OPEN_FAILED,
+        ERR_AUDIO_DISCONNECTED,
+        ERR_AUDIO_FOCUS_LOST,
+        ERR_AUDIO_ZERO_SILENCE,
+        ERR_CALIBRATION_LOW_SNR,
+        ERR_AUDIO_TIMEOUT,
+        ERR_CRC_MISMATCH,
+        ERR_VERSION_MISMATCH,
+        ERR_NON_FINITE_DETECTED,
+        ERR_FORMAT_CORRUPT,
+        ERR_IO_FAILED,
+        ERR_OUT_OF_MEMORY,
+        ERR_DISK_FULL,
+        ERR_INTERNAL,
+    )
 }
 
 object MwFrameFlags {

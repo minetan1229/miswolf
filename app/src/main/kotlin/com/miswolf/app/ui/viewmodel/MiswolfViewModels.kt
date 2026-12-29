@@ -825,7 +825,7 @@ class SingViewModel(
                     }
                 }
             } else {
-                MwStatus.ERR_AUDIO_OPEN
+                MwStatus.ERR_AUDIO_OPEN_FAILED
             }
 
             withContext(Dispatchers.Main.immediate) {
@@ -1599,7 +1599,7 @@ class DiagnosisViewModel(
         }
         val handle = engineHandle
         if (handle == 0L) {
-            withContext(Dispatchers.Main.immediate) { emitError(MwStatus.ERR_AUDIO_OPEN) }
+            withContext(Dispatchers.Main.immediate) { emitError(MwStatus.ERR_AUDIO_OPEN_FAILED) }
             return false
         }
         val resolvedPaths = runCatching {
@@ -1890,7 +1890,7 @@ class CalibrationViewModel(
                 if (engineHandle != 0L) {
                     gateway.runCalibrationPhase(engineHandle, phase.ordinal + 1, metricsBuffer)
                 } else {
-                    MwStatus.ERR_AUDIO_OPEN
+                    MwStatus.ERR_AUDIO_OPEN_FAILED
                 }
             }
 
@@ -1962,7 +1962,7 @@ class CalibrationViewModel(
                         latencyOffsetSamples = state.latencyOffsetSamples,
                     )
                 } else {
-                    MwStatus.ERR_AUDIO_OPEN
+                    MwStatus.ERR_AUDIO_OPEN_FAILED
                 }
             }
             if (status != MwStatus.OK) {

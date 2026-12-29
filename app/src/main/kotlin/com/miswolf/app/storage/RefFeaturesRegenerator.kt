@@ -126,7 +126,7 @@ class RefFeaturesRegenerator(
                     throw e
                 } catch (e: Exception) {
                     RefFeaturesResult.Failed(
-                        statusCode = MwStatus.ERR_IO,
+                        statusCode = MwStatus.ERR_IO_FAILED,
                         message = "Failed to regenerate ref_features.bin: ${e.message ?: e::class.java.simpleName}",
                     )
                 } finally {

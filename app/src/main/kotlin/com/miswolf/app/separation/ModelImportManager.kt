@@ -157,7 +157,7 @@ class ModelImportManager(
         }
         if (!layout.modelsDir.exists() && !layout.modelsDir.mkdirs()) {
             return ModelImportResult.Failure(
-                statusCode = SeparationStatus.ERR_IO,
+                statusCode = SeparationStatus.ERR_IO_FAILED,
                 userMessage = "モデル保存領域の作成に失敗しました。",
                 detail = "Failed to create models dir: ${layout.modelsDir.absolutePath}",
             )
@@ -165,7 +165,7 @@ class ModelImportManager(
         val availableBytes = runCatching { storageProvider.availableBytes(layout.modelsDir) }.getOrDefault(0L)
         if (availableBytes < requiredBytes) {
             return ModelImportResult.Failure(
-                statusCode = SeparationStatus.ERR_IO,
+                statusCode = SeparationStatus.ERR_IO_FAILED,
                 userMessage = "空き容量が不足しているためモデルを導入できません。",
                 detail = "Available $availableBytes < required $requiredBytes bytes",
             )
@@ -188,7 +188,7 @@ class ModelImportManager(
         }
         if (!targetDir.exists() && !targetDir.mkdirs()) {
             return ModelImportResult.Failure(
-                statusCode = SeparationStatus.ERR_IO,
+                statusCode = SeparationStatus.ERR_IO_FAILED,
                 userMessage = "モデル保存ディレクトリの作成に失敗しました。",
                 detail = "Failed to create target dir: ${targetDir.absolutePath}",
             )
@@ -293,7 +293,7 @@ class ModelImportManager(
             )
         } catch (e: IOException) {
             return ModelImportResult.Failure(
-                statusCode = SeparationStatus.ERR_IO,
+                statusCode = SeparationStatus.ERR_IO_FAILED,
                 userMessage = "モデルファイルの読み込みまたは保存に失敗しました。",
                 detail = e.message ?: "I/O error during model import",
             )
@@ -332,13 +332,13 @@ class ModelImportManager(
                 }
                 out.copyOf(total)
             } ?: return ModelImportResult.Failure(
-                statusCode = SeparationStatus.ERR_IO,
+                statusCode = SeparationStatus.ERR_IO_FAILED,
                 userMessage = "モデルマニフェストを開けませんでした。",
                 detail = "openInputStream returned null for $manifestUri",
             )
         } catch (e: Exception) {
             return ModelImportResult.Failure(
-                statusCode = SeparationStatus.ERR_IO,
+                statusCode = SeparationStatus.ERR_IO_FAILED,
                 userMessage = "モデルマニフェストの読み込みに失敗しました。",
                 detail = e.message ?: "Failed to read manifest URI",
             )

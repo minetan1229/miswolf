@@ -306,10 +306,10 @@ class MessageKeyResolver(
         MwStatus.ERR_SONG_TOO_LONG -> "曲の長さが上限（10分）を超えています。別の音源を選択してください。"
         MwStatus.ERR_CANCELLED -> "処理をキャンセルしました。"
         MwStatus.ERR_BUSY -> "別の音声処理が実行中です。完了後に再試行してください。"
-        MwStatus.ERR_AUDIO_OPEN -> "マイクまたは出力デバイスを開けませんでした。権限と接続を確認してください。"
+        MwStatus.ERR_AUDIO_OPEN_FAILED -> "マイクまたは出力デバイスを開けませんでした。権限と接続を確認してください。"
         MwStatus.ERR_AUDIO_DISCONNECTED -> "オーディオデバイスが切断されました。接続を確認してから再試行してください。"
-        MwStatus.ERR_FOCUS_LOST -> "他アプリの音声割り込みにより停止しました。再開する場合は再録音してください。"
-        MwStatus.ERR_ZERO_SILENCE -> "無音が継続しました。マイクのミュート状態と入力位置を確認してください。"
+        MwStatus.ERR_AUDIO_FOCUS_LOST -> "他アプリの音声割り込みにより停止しました。再開する場合は再録音してください。"
+        MwStatus.ERR_AUDIO_ZERO_SILENCE -> "無音が継続しました。マイクのミュート状態と入力位置を確認してください。"
         MwStatus.ERR_CALIBRATION_LOW_SNR -> "遅延の自動計測ができませんでした。手動スライダーで調整してください。"
         MwStatus.ERR_AUDIO_TIMEOUT -> "音声デバイスの応答がタイムアウトしました。接続を確認して再試行してください。"
         MwStatus.ERR_CRC_MISMATCH,
@@ -317,7 +317,7 @@ class MessageKeyResolver(
         MwStatus.ERR_FORMAT_CORRUPT,
         -> "解析データの整合性を確認できませんでした。特徴データを再生成してください。"
         MwStatus.ERR_NON_FINITE_DETECTED -> "音声データに異常値を検出しました。静かな環境で再録音してください。"
-        MwStatus.ERR_IO -> "ファイルの読み書きに失敗しました。空き容量を確認して再試行してください。"
+        MwStatus.ERR_IO_FAILED -> "ファイルの読み書きに失敗しました。空き容量を確認して再試行してください。"
         MwStatus.ERR_OUT_OF_MEMORY -> "メモリが不足しています。他のアプリを閉じて再試行してください。"
         MwStatus.ERR_DISK_FULL -> "ストレージの空き容量が不足しています。一時ファイルを削除して再試行してください。"
         MwStatus.ERR_INTERNAL -> "内部エラーが発生しました。アプリを再起動してから再試行してください。"

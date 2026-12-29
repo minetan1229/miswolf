@@ -341,8 +341,8 @@ class CheckpointResumeTest {
         assertTrue("Expected Failed outcome, got $outcome", outcome is SeparationOutcome.Failed)
         val statusCode = (outcome as SeparationOutcome.Failed).statusCode
         assertTrue(
-            "Expected ERR_IO (${MwStatus.ERR_IO}) or ERR_DISK_FULL (${MwStatus.ERR_DISK_FULL}), got $statusCode",
-            statusCode == MwStatus.ERR_IO || statusCode == MwStatus.ERR_DISK_FULL,
+            "Expected ERR_IO_FAILED (${MwStatus.ERR_IO_FAILED}) or ERR_DISK_FULL (${MwStatus.ERR_DISK_FULL}), got $statusCode",
+            statusCode == MwStatus.ERR_IO_FAILED || statusCode == MwStatus.ERR_DISK_FULL,
         )
     }
 

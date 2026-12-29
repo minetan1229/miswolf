@@ -11,15 +11,7 @@ import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.security.MessageDigest
 
-object SeparationStatus {
-    const val OK = 0
-    const val ERR_INVALID_ARG = -101
-    const val ERR_CANCELLED = -105
-    const val ERR_FORMAT_CORRUPT = -304
-    const val ERR_IO = -401
-    const val ERR_OUT_OF_MEMORY = -402
-    const val ERR_INTERNAL = -500
-}
+typealias SeparationStatus = com.miswolf.domain.contracts.MwStatus
 
 data class DeviceMemoryInfo(
     val totalRamBytes: Long,

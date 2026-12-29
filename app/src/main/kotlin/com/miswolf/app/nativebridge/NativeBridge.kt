@@ -6,62 +6,7 @@ import java.nio.ByteBuffer
 /**
  * Status codes matching DD-1 §4.2 (`mw_status_t`).
  */
-object MwStatus {
-    const val OK: Int = 0
-
-    // Invalid argument / state / buffer
-    const val ERR_INVALID_ARG: Int = -101
-    const val ERR_INVALID_STATE: Int = -102
-    const val ERR_BUFFER_TOO_SMALL: Int = -103
-    const val ERR_SONG_TOO_LONG: Int = -104
-    const val ERR_CANCELLED: Int = -105
-    const val ERR_BUSY: Int = -106
-
-    // Audio engine & calibration
-    const val ERR_AUDIO_OPEN: Int = -201
-    const val ERR_AUDIO_DISCONNECTED: Int = -202
-    const val ERR_FOCUS_LOST: Int = -203
-    const val ERR_ZERO_SILENCE: Int = -204
-    const val ERR_CALIBRATION_LOW_SNR: Int = -205
-    const val ERR_AUDIO_TIMEOUT: Int = -206
-
-    // Feature binary verification
-    const val ERR_CRC_MISMATCH: Int = -301
-    const val ERR_VERSION_MISMATCH: Int = -302
-    const val ERR_NON_FINITE_DETECTED: Int = -303
-    const val ERR_FORMAT_CORRUPT: Int = -304
-
-    // Storage & memory
-    const val ERR_IO: Int = -401
-    const val ERR_OUT_OF_MEMORY: Int = -402
-    const val ERR_DISK_FULL: Int = -403
-
-    // Unexpected internal error
-    const val ERR_INTERNAL: Int = -500
-
-    fun allErrorCodes(): List<Int> = listOf(
-        ERR_INVALID_ARG,
-        ERR_INVALID_STATE,
-        ERR_BUFFER_TOO_SMALL,
-        ERR_SONG_TOO_LONG,
-        ERR_CANCELLED,
-        ERR_BUSY,
-        ERR_AUDIO_OPEN,
-        ERR_AUDIO_DISCONNECTED,
-        ERR_FOCUS_LOST,
-        ERR_ZERO_SILENCE,
-        ERR_CALIBRATION_LOW_SNR,
-        ERR_AUDIO_TIMEOUT,
-        ERR_CRC_MISMATCH,
-        ERR_VERSION_MISMATCH,
-        ERR_NON_FINITE_DETECTED,
-        ERR_FORMAT_CORRUPT,
-        ERR_IO,
-        ERR_OUT_OF_MEMORY,
-        ERR_DISK_FULL,
-        ERR_INTERNAL,
-    )
-}
+typealias MwStatus = com.miswolf.domain.contracts.MwStatus
 
 /**
  * Slot indices for `nativePollRealtimeFrame` float output matching `MwRealtimePitchSlot` in `contracts_v2.h`.
@@ -358,7 +303,7 @@ class NativeAudioEngineGateway : AudioEngineGateway {
         expectedSourceMask: Int,
         verifyCrc32: Boolean,
     ): Int {
-        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN
+        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN_FAILED
         return NativeBridge.nativeVerifyDirectBufferV2(
             directBuf,
             length,
@@ -379,27 +324,27 @@ class NativeAudioEngineGateway : AudioEngineGateway {
         noiseFloorDbfs: Float,
         latencyOffsetSamples: Long,
     ): Int {
-        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN
+        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN_FAILED
         return NativeBridge.nativeApplyCalibration(handle, noiseFloorDbfs, latencyOffsetSamples)
     }
 
     override fun runCalibrationPhase(handle: Long, phase: Int, outMetrics: FloatArray): Int {
-        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN
+        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN_FAILED
         return NativeBridge.nativeRunCalibrationPhase(handle, phase, outMetrics)
     }
 
     override fun startMetronomePreview(handle: Long, bpm: Float): Int {
-        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN
+        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN_FAILED
         return NativeBridge.nativeStartMetronomePreview(handle, bpm)
     }
 
     override fun pollEngineEvent(handle: Long, outEvent: IntArray): Int {
-        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN
+        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN_FAILED
         return NativeBridge.nativePollEngineEvent(handle, outEvent)
     }
 
     override fun startSolo(handle: Long, outUserPcmPath: String): Int {
-        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN
+        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN_FAILED
         if (!isValidPath(outUserPcmPath)) return MwStatus.ERR_INVALID_ARG
         return NativeBridge.nativeStartSolo(handle, outUserPcmPath)
     }
@@ -411,7 +356,7 @@ class NativeAudioEngineGateway : AudioEngineGateway {
         outUserPcmPath: String,
         startMediaFrame: Long,
     ): Int {
-        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN
+        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN_FAILED
         if (!isValidPath(instPcmPath) || !isValidPath(refVocalPcmPath) || !isValidPath(outUserPcmPath)) {
             return MwStatus.ERR_INVALID_ARG
         }
@@ -425,7 +370,7 @@ class NativeAudioEngineGateway : AudioEngineGateway {
     }
 
     override fun stopAndFinalize(handle: Long, outCounts: LongArray, outRatios: FloatArray): Int {
-        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN
+        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN_FAILED
         return NativeBridge.nativeStopAndFinalize(handle, outCounts, outRatios)
     }
 
@@ -436,7 +381,7 @@ class NativeAudioEngineGateway : AudioEngineGateway {
         userPcmPath: String,
         startMediaFrame: Long,
     ): Int {
-        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN
+        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN_FAILED
         if (!isValidPath(instPcmPath) || !isValidPath(refVocalPcmPath) || !isValidPath(userPcmPath)) {
             return MwStatus.ERR_INVALID_ARG
         }
@@ -456,12 +401,12 @@ class NativeAudioEngineGateway : AudioEngineGateway {
         instWeight: Float,
         lrSplit: Boolean,
     ): Int {
-        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN
+        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN_FAILED
         return NativeBridge.nativeSetCompareMix(handle, refWeight, userWeight, instWeight, lrSplit)
     }
 
     override fun seekMediaFrame(handle: Long, mediaFrame: Long): Int {
-        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN
+        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN_FAILED
         return NativeBridge.nativeSeekMediaFrame(handle, mediaFrame)
     }
 
@@ -470,7 +415,7 @@ class NativeAudioEngineGateway : AudioEngineGateway {
         outMediaFrame: LongArray,
         outPitch: FloatArray,
     ): Int {
-        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN
+        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN_FAILED
         return NativeBridge.nativePollRealtimeFrame(handle, outMediaFrame, outPitch)
     }
 
@@ -481,7 +426,7 @@ class NativeAudioEngineGateway : AudioEngineGateway {
         sourceType: Int,
         outBinPath: String,
     ): Int {
-        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN
+        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN_FAILED
         if (!isValidPath(vocalPcmPath) || !isValidPath(outBinPath)) return MwStatus.ERR_INVALID_ARG
         return NativeBridge.nativeBuildRefFeaturesBin(
             jobId,
@@ -502,7 +447,7 @@ class NativeAudioEngineGateway : AudioEngineGateway {
         outDirPath: String,
         outTotalSamples48k: LongArray,
     ): Int {
-        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN
+        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN_FAILED
         if (!isValidPath(orig44kPath) || !isValidPath(vocals44kPath) || !isValidPath(noVocals44kPath) || !isValidPath(outDirPath)) {
             return MwStatus.ERR_INVALID_ARG
         }
@@ -534,7 +479,7 @@ class NativeAudioEngineGateway : AudioEngineGateway {
         outDirectBuf: ByteBuffer,
         outWrittenBytes: IntArray,
     ): Int {
-        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN
+        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN_FAILED
         if (!isValidPath(userPcmPath)) return MwStatus.ERR_INVALID_ARG
         return NativeBridge.nativeExtractUserTakeFeatures(
             handle,

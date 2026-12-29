@@ -564,7 +564,7 @@ class MediaCodecSequentialDecoder private constructor(
         ): MediaCodecSequentialDecoder {
             val pfd = context.contentResolver.openFileDescriptor(uri, "r")
                 ?: throw SeparationAbortException(
-                    MwStatus.ERR_IO,
+                    MwStatus.ERR_IO_FAILED,
                     "Unable to open audio URI: $uri",
                 )
             return openFromPfd(pfd, inputSha256)
@@ -629,14 +629,14 @@ class MediaCodecSequentialDecoder private constructor(
             } catch (e: IOException) {
                 releaseQuietly(codec, extractor, pfd)
                 throw SeparationAbortException(
-                    MwStatus.ERR_IO,
+                    MwStatus.ERR_IO_FAILED,
                     "I/O error opening audio stream: ${e.message}",
                     e,
                 )
             } catch (e: SecurityException) {
                 releaseQuietly(codec, extractor, pfd)
                 throw SeparationAbortException(
-                    MwStatus.ERR_IO,
+                    MwStatus.ERR_IO_FAILED,
                     "Permission error opening audio stream: ${e.message}",
                     e,
                 )
