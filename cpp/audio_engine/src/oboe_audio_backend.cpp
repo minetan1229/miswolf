@@ -133,12 +133,14 @@ public:
         if (output_stream_ != nullptr) {
             const oboe::Result r = output_stream_->requestStart();
             if (r != oboe::Result::OK) {
+                cb_state_->active.store(false, std::memory_order_seq_cst);
                 return map_oboe_error(r);
             }
         }
         if (input_stream_ != nullptr) {
             const oboe::Result r = input_stream_->requestStart();
             if (r != oboe::Result::OK) {
+                cb_state_->active.store(false, std::memory_order_seq_cst);
                 if (output_stream_ != nullptr) {
                     output_stream_->requestStop();
                 }

@@ -162,12 +162,14 @@ class AudioSessionSystemObserver(
             .setAcceptsDelayedFocusGain(false)
             .setOnAudioFocusChangeListener(focusChangeListener, mainHandler)
             .build()
-        focusRequest.set(req)
         val result = runCatching { manager.requestAudioFocus(req) }
             .getOrDefault(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
         if (result != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
-            focusRequest.compareAndSet(req, null)
             return false
+        }
+        val prev = focusRequest.getAndSet(req)
+        if (prev != null && prev != req) {
+            runCatching { manager.abandonAudioFocusRequest(prev) }
         }
         return true
     }
