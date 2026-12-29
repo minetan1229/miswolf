@@ -285,7 +285,8 @@ fun MiswolfNavHost(
                 }
             }
 
-            // Lifecycle boundary separation: stop SOLO recording on ON_STOP, observe AudioFocus/Noisy/Routes.
+            // Lifecycle boundary separation: stop SOLO/KARAOKE recording on true background ON_STOP
+            // (preserving active recording and audio focus across configuration changes such as rotation).
             val audioObserver = remember(appContext, singViewModel) {
                 AudioSessionSystemObserver(
                     context = appContext,
@@ -314,17 +315,18 @@ fun MiswolfNavHost(
                 audioObserver.startObserving()
                 val stopObserver = LifecycleEventObserver { _, event ->
                     if (event == Lifecycle.Event.ON_STOP) {
-                        val cur = singViewModel.uiState.value
-                        if (cur.isRecording && cur.mode == SingMode.SOLO) {
+                        val isConfigChange = context.findActivity()?.isChangingConfigurations == true
+                        if (!isConfigChange && singViewModel.uiState.value.isRecording) {
                             singViewModel.stopRecordingOnBackgroundOrInterrupt("バックグラウンド移行のため録音を停止しました")
                         }
                     }
                 }
                 lifecycleOwner.lifecycle.addObserver(stopObserver)
                 onDispose {
+                    val isConfigChange = context.findActivity()?.isChangingConfigurations == true
                     lifecycleOwner.lifecycle.removeObserver(stopObserver)
                     singViewModel.clearAudioFocusHandlers()
-                    audioObserver.stopObserving()
+                    audioObserver.stopObserving(abandonFocus = !isConfigChange)
                 }
             }
 

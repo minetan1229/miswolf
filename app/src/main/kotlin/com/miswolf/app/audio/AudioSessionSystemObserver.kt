@@ -128,10 +128,12 @@ class AudioSessionSystemObserver(
         onRouteChanged(initial)
     }
 
-    fun stopObserving() {
+    fun stopObserving(abandonFocus: Boolean = true) {
         if (!registered.compareAndSet(true, false)) return
         mainHandler.removeCallbacks(routeDebounceRunnable)
-        abandonAudioFocus()
+        if (abandonFocus) {
+            abandonAudioFocus()
+        }
         if (noisyRegistered.compareAndSet(true, false)) {
             runCatching { appContext.unregisterReceiver(noisyReceiver) }
         }

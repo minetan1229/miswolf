@@ -18,6 +18,7 @@ import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import com.miswolf.app.MiswolfApplication
 import com.miswolf.app.R
 import com.miswolf.app.diagnostics.DiagnosticRingLogger
@@ -48,17 +49,6 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicLong
-
-/**
- * Callback bridge allowing [SeparationForegroundService] to coordinate pause/timeout/trim events
- * with the active [SeparationOrchestrator] and exclusivity/memory coordinators.
- */
-interface SeparationServiceDelegate {
-    fun onServiceStartRequested(service: SeparationForegroundService, intent: Intent?)
-    fun onServiceTimeout(startId: Int, fgsType: Int)
-    fun onServiceLowMemory(level: Int)
-    fun onServiceStartDenied(reason: String)
-}
 
 sealed interface SeparationJobEvent {
     data class Completed(val songId: String, val title: String) : SeparationJobEvent
@@ -101,6 +91,8 @@ class SeparationForegroundService : Service() {
     private var lastNotifyElapsedMs: Long = 0L
 
     private val jobIdSeq = AtomicLong(1L)
+    private var jobGeneration: Long = 0L
+    private var lastLaunchedJob: Job? = null
     @Volatile
     private var activeJob: Job? = null
 
@@ -167,7 +159,7 @@ class SeparationForegroundService : Service() {
             } else {
                 "Failed to enter foreground state"
             }
-            activeDelegate?.onServiceStartDenied(e.message ?: fallbackReason)
+            DiagnosticRingLogger.shared.warn(TAG, "FGS start denied: ${e.message ?: fallbackReason}")
             _jobEvents.tryEmit(
                 SeparationJobEvent.Failed(
                     title = "",
@@ -182,7 +174,6 @@ class SeparationForegroundService : Service() {
             return START_NOT_STICKY
         }
 
-        activeDelegate?.onServiceStartRequested(this, intent)
         return START_NOT_STICKY
     }
 
@@ -246,6 +237,20 @@ class SeparationForegroundService : Service() {
             _jobEvents.tryEmit(SeparationJobEvent.Info("端末温度が下がるまで再開できません"))
             return
         }
+        val promoted = try {
+            ContextCompat.startForegroundService(this, createStartIntent(this))
+            true
+        } catch (e: Exception) {
+            DiagnosticRingLogger.shared.warn(TAG, "Failed to re-promote FGS on resume: ${e.message}")
+            _jobEvents.tryEmit(
+                SeparationJobEvent.Failed(
+                    title = resumableJob?.title.orEmpty(),
+                    message = "バックグラウンド分離サービスを再開できませんでした",
+                ),
+            )
+            false
+        }
+        if (!promoted) return
         synchronized(jobLock) {
             if (activeJob?.isActive == true) return
             val saved = resumableJob ?: return
@@ -264,11 +269,16 @@ class SeparationForegroundService : Service() {
         val jobToCancel: Job?
         val saved: ResumableSeparationJob?
         synchronized(jobLock) {
+            jobGeneration += 1L
             activeSessionScope?.markPaused(PauseReason.USER_PAUSE)
+            activeSessionScope = null
             saved = resumableJob
             resumableJob = null
             jobToCancel = activeJob
             activeJob = null
+            if (jobToCancel != null) {
+                lastLaunchedJob = jobToCancel
+            }
         }
         _bannerState.value = null
         val container = MiswolfApplication.containerFrom(applicationContext)
@@ -291,7 +301,14 @@ class SeparationForegroundService : Service() {
         precomputedSha256: String?,
     ) {
         val container = MiswolfApplication.containerFrom(applicationContext)
-        activeJob = serviceScope.launch {
+        val myGen = ++jobGeneration
+        val previousJob = lastLaunchedJob
+        val launched = serviceScope.launch {
+            runCatching { previousJob?.cancelAndJoin() }
+            val stillCurrentBeforeStart = synchronized(jobLock) { jobGeneration == myGen }
+            if (!stillCurrentBeforeStart) {
+                return@launch
+            }
             val startResult = container.exclusivityCoordinator.requestStartSeparation(jobKey)
             val sessionScope = when (startResult) {
                 is SeparationStartResult.Started -> startResult.sessionScope
@@ -299,7 +316,10 @@ class SeparationForegroundService : Service() {
                     _jobEvents.tryEmit(
                         SeparationJobEvent.Info("録音または再生の終了後に音源分離を開始してください"),
                     )
-                    finishService()
+                    val isOwner = synchronized(jobLock) { jobGeneration == myGen }
+                    if (isOwner) {
+                        finishService()
+                    }
                     return@launch
                 }
                 SeparationStartResult.AlreadyRunning -> {
@@ -307,7 +327,20 @@ class SeparationForegroundService : Service() {
                     return@launch
                 }
             }
-            activeSessionScope = sessionScope
+            val installedScope = synchronized(jobLock) {
+                if (jobGeneration == myGen) {
+                    activeSessionScope = sessionScope
+                    true
+                } else {
+                    false
+                }
+            }
+            if (!installedScope) {
+                withContext(NonCancellable) {
+                    container.exclusivityCoordinator.onSeparationStopped()
+                }
+                return@launch
+            }
 
             val thermalGovernor = container.thermalGovernor
             thermalGovernor.register()
@@ -473,10 +506,12 @@ class SeparationForegroundService : Service() {
                 val isStillOwner = synchronized(jobLock) {
                     if (activeSessionScope === sessionScope) {
                         activeSessionScope = null
-                        true
-                    } else {
-                        false
                     }
+                    val owner = jobGeneration == myGen
+                    if (owner) {
+                        activeJob = null
+                    }
+                    owner
                 }
                 withContext(NonCancellable) {
                     container.exclusivityCoordinator.onSeparationStopped()
@@ -487,11 +522,13 @@ class SeparationForegroundService : Service() {
                     if (outcome !is SeparationOutcome.Paused) {
                         finishService()
                     } else {
-                        stopForegroundCompat()
+                        stopForegroundCompat(removeNotification = false)
                     }
                 }
             }
         }
+        activeJob = launched
+        lastLaunchedJob = launched
     }
 
     private suspend fun computeUriSha256(uri: Uri): String? {
@@ -555,10 +592,14 @@ class SeparationForegroundService : Service() {
     override fun onTimeout(startId: Int, fgsType: Int) {
         try {
             activeSessionScope?.markPaused(PauseReason.TIMEOUT)
-            activeDelegate?.onServiceTimeout(startId, fgsType)
+            val currentBanner = _bannerState.value
+            if (currentBanner != null) {
+                _bannerState.value = currentBanner.copy(isPaused = true)
+                _jobEvents.tryEmit(SeparationJobEvent.Paused(currentBanner.title, PauseReason.TIMEOUT))
+            }
         } finally {
             releaseWakeLock()
-            stopForegroundCompat()
+            stopForegroundCompat(removeNotification = false)
             stopSelf(startId)
         }
     }
@@ -570,14 +611,12 @@ class SeparationForegroundService : Service() {
             level == ComponentCallbacks2.TRIM_MEMORY_COMPLETE
         if (isMemoryPressure) {
             activeSessionScope?.markPaused(PauseReason.USER_PAUSE)
-            activeDelegate?.onServiceLowMemory(level)
         }
     }
 
     override fun onLowMemory() {
         super.onLowMemory()
         activeSessionScope?.markPaused(PauseReason.USER_PAUSE)
-        activeDelegate?.onServiceLowMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
     }
 
     fun updateProgressNotification(completedChunks: Int, totalChunks: Int, title: String? = null) {
@@ -647,8 +686,13 @@ class SeparationForegroundService : Service() {
         }
     }
 
-    private fun stopForegroundCompat() {
-        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+    private fun stopForegroundCompat(removeNotification: Boolean = true) {
+        val behavior = if (removeNotification) {
+            ServiceCompat.STOP_FOREGROUND_REMOVE
+        } else {
+            ServiceCompat.STOP_FOREGROUND_DETACH
+        }
+        ServiceCompat.stopForeground(this, behavior)
     }
 
     private fun ensureNotificationChannel() {
@@ -708,9 +752,6 @@ class SeparationForegroundService : Service() {
         private const val WAKE_LOCK_TIMEOUT_MS = 20L * 60L * 1000L
         private const val MAX_INPUT_AUDIO_BYTES = 512L * 1024L * 1024L
         private const val NOTIFY_MIN_INTERVAL_MS = 500L
-
-        @Volatile
-        var activeDelegate: SeparationServiceDelegate? = null
 
         fun resolveForegroundServiceType(): Int {
             return if (Build.VERSION.SDK_INT >= 35) {
