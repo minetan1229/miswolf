@@ -382,6 +382,7 @@ class SingViewModel(
     private var recordingStartFrame: Long = 0L
     private var controlJob: Job? = null
     private val stoppingInProgress = AtomicBoolean(false)
+    private val stopGeneration = AtomicLong(0L)
     @Volatile
     private var activeRouteSnapshot: AudioRouteSnapshot? = null
     @Volatile
@@ -684,6 +685,9 @@ class SingViewModel(
                 stopEventPolling()
                 val handle = engineHandle
                 val wasRecording = _uiState.value.isRecording
+                activeUserPcmPath = null
+                activeCalibrationDto = null
+                audioFocusAbandoner?.invoke()
                 _uiState.update { it.copy(isRecording = false) }
                 if (wasRecording && handle != 0L) {
                     val scope = cleanupScope
@@ -702,6 +706,11 @@ class SingViewModel(
                     }
                 } else {
                     releaseLeaseSynchronously()
+                    exclusivityCoordinator?.let { coord ->
+                        (cleanupScope ?: viewModelScope).launch(NonCancellable) {
+                            coord.onAudioStopped()
+                        }
+                    }
                 }
                 _effects.trySend(UiEffect.NavigateBack)
             }
@@ -861,6 +870,7 @@ class SingViewModel(
 
     private fun stopRecordingAndNavigate() {
         if (!stoppingInProgress.compareAndSet(false, true)) return
+        val myGen = stopGeneration.incrementAndGet()
         stopEventPolling()
         val takeIdSnapshot = activeTakeId
         val modeSnapshot = _uiState.value.mode
@@ -872,60 +882,84 @@ class SingViewModel(
 
         controlJob?.cancel()
         controlJob = viewModelScope.launch(controlDispatcher) {
-            val countsSnapshot = LongArray(4)
-            val ratiosSnapshot = FloatArray(6)
-            val handle = engineHandle
-            val status = if (handle != 0L) {
-                gateway.stopAndFinalize(handle, countsSnapshot, ratiosSnapshot)
-            } else {
-                MwStatus.OK
-            }
-            if (status == MwStatus.OK && userPcmPathSnapshot != null) {
-                pendingTakeStore?.put(
-                    PendingTakeCapture(
-                        takeId = takeIdSnapshot,
-                        mode = modeSnapshot,
-                        songId = songIdSnapshot,
-                        userPcmPath = userPcmPathSnapshot,
-                        takeStartMediaFrame = startFrameSnapshot,
-                        recordedSamples = countsSnapshot[0],
-                        discontinuitySamples = countsSnapshot[1],
-                        nonFiniteCount = countsSnapshot[2],
-                        voicedDurationMs = countsSnapshot[3],
-                        rawClipRatio = ratiosSnapshot[0],
-                        clipRatioVoiced = ratiosSnapshot[1],
-                        agcSuspected = ratiosSnapshot[2] > 0.5f,
-                        hpfSuspected = ratiosSnapshot[3] > 0.5f,
-                        noiseFloorDbfs = ratiosSnapshot[4],
-                        floorClampRatio = ratiosSnapshot[5],
-                        isBtMic = btMicSnapshot,
-                        calibration = calibrationSnapshot,
-                    ),
-                )
-            }
-            withContext(Dispatchers.Main.immediate) {
-                activeUserPcmPath = null
-                activeCalibrationDto = null
-                audioFocusAbandoner?.invoke()
-                releaseLeaseSynchronously()
-                _uiState.update { it.copy(isRecording = false) }
-                exclusivityCoordinator?.let { coord ->
-                    (cleanupScope ?: viewModelScope).launch { coord.onAudioStopped() }
+            var cleanedUp = false
+            try {
+                val countsSnapshot = LongArray(4)
+                val ratiosSnapshot = FloatArray(6)
+                val handle = engineHandle
+                val status = if (handle != 0L) {
+                    gateway.stopAndFinalize(handle, countsSnapshot, ratiosSnapshot)
+                } else {
+                    MwStatus.OK
                 }
-                stoppingInProgress.set(false)
-                if (status != MwStatus.OK) {
-                    emitEngineError(status)
-                    return@withContext
-                }
-                _effects.trySend(
-                    UiEffect.NavigateTo(
-                        DiagnosisRoute(
+                if (status == MwStatus.OK && userPcmPathSnapshot != null) {
+                    pendingTakeStore?.put(
+                        PendingTakeCapture(
                             takeId = takeIdSnapshot,
                             mode = modeSnapshot,
                             songId = songIdSnapshot,
+                            userPcmPath = userPcmPathSnapshot,
+                            takeStartMediaFrame = startFrameSnapshot,
+                            recordedSamples = countsSnapshot[0],
+                            discontinuitySamples = countsSnapshot[1],
+                            nonFiniteCount = countsSnapshot[2],
+                            voicedDurationMs = countsSnapshot[3],
+                            rawClipRatio = ratiosSnapshot[0],
+                            clipRatioVoiced = ratiosSnapshot[1],
+                            agcSuspected = ratiosSnapshot[2] > 0.5f,
+                            hpfSuspected = ratiosSnapshot[3] > 0.5f,
+                            noiseFloorDbfs = ratiosSnapshot[4],
+                            floorClampRatio = ratiosSnapshot[5],
+                            isBtMic = btMicSnapshot,
+                            calibration = calibrationSnapshot,
                         ),
-                    ),
-                )
+                    )
+                }
+                withContext(Dispatchers.Main.immediate) {
+                    activeUserPcmPath = null
+                    activeCalibrationDto = null
+                    audioFocusAbandoner?.invoke()
+                    releaseLeaseSynchronously()
+                    _uiState.update { it.copy(isRecording = false) }
+                    exclusivityCoordinator?.let { coord ->
+                        (cleanupScope ?: viewModelScope).launch { coord.onAudioStopped() }
+                    }
+                    cleanedUp = true
+                    if (stopGeneration.get() == myGen) {
+                        stoppingInProgress.set(false)
+                    }
+                    if (status != MwStatus.OK) {
+                        emitEngineError(status)
+                        return@withContext
+                    }
+                    _effects.trySend(
+                        UiEffect.NavigateTo(
+                            DiagnosisRoute(
+                                takeId = takeIdSnapshot,
+                                mode = modeSnapshot,
+                                songId = songIdSnapshot,
+                            ),
+                        ),
+                    )
+                }
+            } finally {
+                if (!cleanedUp) {
+                    withContext(NonCancellable + Dispatchers.Main.immediate) {
+                        activeUserPcmPath = null
+                        activeCalibrationDto = null
+                        audioFocusAbandoner?.invoke()
+                        releaseLeaseSynchronously()
+                        _uiState.update { it.copy(isRecording = false) }
+                        exclusivityCoordinator?.let { coord ->
+                            (cleanupScope ?: viewModelScope).launch(NonCancellable) {
+                                coord.onAudioStopped()
+                            }
+                        }
+                    }
+                }
+                if (stopGeneration.get() == myGen) {
+                    stoppingInProgress.set(false)
+                }
             }
         }
     }
@@ -937,28 +971,54 @@ class SingViewModel(
     fun stopRecordingOnBackgroundOrInterrupt(reason: String) {
         if (!_uiState.value.isRecording && controlJob?.isActive != true) return
         if (!stoppingInProgress.compareAndSet(false, true)) return
+        val myGen = stopGeneration.incrementAndGet()
         stopEventPolling()
         controlJob?.cancel()
         controlJob = viewModelScope.launch(controlDispatcher) {
-            val handle = engineHandle
-            val status = if (handle != 0L) {
-                gateway.stopAndFinalize(handle, LongArray(4), FloatArray(6))
-            } else {
-                MwStatus.OK
-            }
-            if (status != MwStatus.OK) {
-                logger.warn(TAG, "stopRecordingOnBackgroundOrInterrupt stopAndFinalize failed: $status")
-            }
-            withContext(Dispatchers.Main.immediate) {
-                activeUserPcmPath = null
-                audioFocusAbandoner?.invoke()
-                releaseLeaseSynchronously()
-                _uiState.update { it.copy(isRecording = false) }
-                exclusivityCoordinator?.let { coord ->
-                    (cleanupScope ?: viewModelScope).launch { coord.onAudioStopped() }
+            var cleanedUp = false
+            try {
+                val handle = engineHandle
+                val status = if (handle != 0L) {
+                    gateway.stopAndFinalize(handle, LongArray(4), FloatArray(6))
+                } else {
+                    MwStatus.OK
                 }
-                stoppingInProgress.set(false)
-                _effects.trySend(UiEffect.ShowSnackbar(reason))
+                if (status != MwStatus.OK) {
+                    logger.warn(TAG, "stopRecordingOnBackgroundOrInterrupt stopAndFinalize failed: $status")
+                }
+                withContext(Dispatchers.Main.immediate) {
+                    activeUserPcmPath = null
+                    activeCalibrationDto = null
+                    audioFocusAbandoner?.invoke()
+                    releaseLeaseSynchronously()
+                    _uiState.update { it.copy(isRecording = false) }
+                    exclusivityCoordinator?.let { coord ->
+                        (cleanupScope ?: viewModelScope).launch { coord.onAudioStopped() }
+                    }
+                    cleanedUp = true
+                    if (stopGeneration.get() == myGen) {
+                        stoppingInProgress.set(false)
+                    }
+                    _effects.trySend(UiEffect.ShowSnackbar(reason))
+                }
+            } finally {
+                if (!cleanedUp) {
+                    withContext(NonCancellable + Dispatchers.Main.immediate) {
+                        activeUserPcmPath = null
+                        activeCalibrationDto = null
+                        audioFocusAbandoner?.invoke()
+                        releaseLeaseSynchronously()
+                        _uiState.update { it.copy(isRecording = false) }
+                        exclusivityCoordinator?.let { coord ->
+                            (cleanupScope ?: viewModelScope).launch(NonCancellable) {
+                                coord.onAudioStopped()
+                            }
+                        }
+                    }
+                }
+                if (stopGeneration.get() == myGen) {
+                    stoppingInProgress.set(false)
+                }
             }
         }
     }
@@ -1827,7 +1887,6 @@ class CalibrationViewModel(
     )
 
     private val resolver = MessageKeyResolver(logger)
-    private val metricsBuffer = FloatArray(11)
     @Volatile
     private var engineHandle: Long = 0L
     private val isCleared = AtomicBoolean(false)
@@ -1944,19 +2003,19 @@ class CalibrationViewModel(
         CalibrationPhase.FALSETTO_BASELINE -> null
     }
 
-    private fun parseVoiceBaseline(phase: CalibrationPhase): VoiceBaselineDto? {
-        if (metricsBuffer.size < 11) return null
+    private fun parseVoiceBaseline(phase: CalibrationPhase, metrics: FloatArray): VoiceBaselineDto? {
+        if (metrics.size < 11) return null
         // DD-1 §4.3 / CalibrationMetrics::to_array exact layout:
         // [3]=f0_median_midi, [4]=hnr_median_db, [5]=cpp_median_db, [6]=h1_h2_median_db,
         // [7]=rms_median_dbfs, [8]=f0_p10_midi, [9]=f0_p90_midi, [10]=voiced_duration_ms
-        val f0Med = metricsBuffer[3]
-        val hnr = metricsBuffer[4]
-        val cpp = metricsBuffer[5]
-        val h1h2 = metricsBuffer[6]
-        val rms = metricsBuffer[7]
-        val f0P10 = metricsBuffer[8]
-        val f0P90 = metricsBuffer[9]
-        val voicedMsF = metricsBuffer[10]
+        val f0Med = metrics[3]
+        val hnr = metrics[4]
+        val cpp = metrics[5]
+        val h1h2 = metrics[6]
+        val rms = metrics[7]
+        val f0P10 = metrics[8]
+        val f0P90 = metrics[9]
+        val voicedMsF = metrics[10]
         val allFinite = f0Med.isFinite() && f0P10.isFinite() && f0P90.isFinite() &&
             hnr.isFinite() && cpp.isFinite() && rms.isFinite() && voicedMsF.isFinite()
         val voicedMs = if (voicedMsF.isFinite()) voicedMsF.toLong() else 0L
@@ -1984,21 +2043,23 @@ class CalibrationViewModel(
             )
         }
         calibrationJob = viewModelScope.launch {
-            val status = withContext(controlDispatcher) {
-                if (isCleared.get()) return@withContext MwStatus.ERR_CANCELLED
+            val (status, localMetrics) = withContext(controlDispatcher) {
+                val metrics = FloatArray(11)
+                if (isCleared.get()) return@withContext MwStatus.ERR_CANCELLED to metrics
                 if (engineHandle == 0L) {
                     val created = gateway.create(SAMPLE_RATE_HZ)
                     if (isCleared.get()) {
                         if (created != 0L) gateway.destroy(created)
-                        return@withContext MwStatus.ERR_CANCELLED
+                        return@withContext MwStatus.ERR_CANCELLED to metrics
                     }
                     engineHandle = created
                 }
-                if (engineHandle != 0L) {
-                    gateway.runCalibrationPhase(engineHandle, phase.ordinal + 1, metricsBuffer)
+                val code = if (engineHandle != 0L) {
+                    gateway.runCalibrationPhase(engineHandle, phase.ordinal + 1, metrics)
                 } else {
                     MwStatus.ERR_AUDIO_OPEN_FAILED
                 }
+                code to metrics
             }
 
             when (status) {
@@ -2007,12 +2068,12 @@ class CalibrationViewModel(
                         when (phase) {
                             CalibrationPhase.SILENCE_NOISE_FLOOR -> current.copy(
                                 phaseStatus = CalibrationPhaseStatus.Succeeded,
-                                noiseFloorDbfs = metricsBuffer[0],
-                                floorClampRatio = metricsBuffer[1],
+                                noiseFloorDbfs = localMetrics[0],
+                                floorClampRatio = localMetrics[1],
                             )
 
                             CalibrationPhase.LATENCY_LOOPBACK -> {
-                                val rawLatency = metricsBuffer[2]
+                                val rawLatency = localMetrics[2]
                                 val nextLatency = if (rawLatency.isFinite()) {
                                     rawLatency.toLong()
                                         .coerceIn(MIN_LATENCY_OFFSET_SAMPLES, MAX_LATENCY_OFFSET_SAMPLES)
@@ -2026,7 +2087,7 @@ class CalibrationViewModel(
                             }
 
                             CalibrationPhase.CHEST_BASELINE -> {
-                                val baseline = parseVoiceBaseline(phase)
+                                val baseline = parseVoiceBaseline(phase, localMetrics)
                                 if (baseline != null) {
                                     current.copy(
                                         phaseStatus = CalibrationPhaseStatus.Succeeded,
@@ -2038,7 +2099,7 @@ class CalibrationViewModel(
                             }
 
                             CalibrationPhase.FALSETTO_BASELINE -> {
-                                val baseline = parseVoiceBaseline(phase)
+                                val baseline = parseVoiceBaseline(phase, localMetrics)
                                 if (baseline != null) {
                                     current.copy(
                                         phaseStatus = CalibrationPhaseStatus.Succeeded,

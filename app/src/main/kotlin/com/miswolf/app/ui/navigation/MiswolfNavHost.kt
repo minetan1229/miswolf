@@ -331,6 +331,8 @@ fun MiswolfNavHost(
                 }
             }
 
+            var showDiscardRecordingDialog by remember { mutableStateOf(false) }
+
             CollectUiEffects(
                 effects = singViewModel.effects,
                 navController = navController,
@@ -347,6 +349,7 @@ fun MiswolfNavHost(
                         }
                     }
                 },
+                onShowDiscardRecordingDialog = { showDiscardRecordingDialog = true },
             )
 
             val lrcPickerLauncher = rememberLauncherForActivityResult(
@@ -434,6 +437,8 @@ fun MiswolfNavHost(
                         onShowMessage("歌詞ファイル選択アプリが見つかりません")
                     }
                 },
+                showDiscardDialog = showDiscardRecordingDialog,
+                onDismissDiscardDialog = { showDiscardRecordingDialog = false },
             )
         }
 
