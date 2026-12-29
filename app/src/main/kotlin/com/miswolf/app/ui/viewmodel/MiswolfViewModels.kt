@@ -1562,7 +1562,7 @@ class DiagnosisViewModel(
                             val coord = exclusivityCoordinator
                             if (coord != null) {
                                 val res = coord.requestStartAudio()
-                                if (res is AudioStartResult.Denied) {
+                                if (res is AudioStartResult.BusyPausing) {
                                     withContext(Dispatchers.Main.immediate) {
                                         audioFocusAbandoner?.invoke()
                                         _effects.trySend(
@@ -1684,7 +1684,7 @@ class DiagnosisViewModel(
                             val coord = exclusivityCoordinator
                             if (coord != null) {
                                 val res = coord.requestStartAudio()
-                                if (res is AudioStartResult.Denied) {
+                                if (res is AudioStartResult.BusyPausing) {
                                     withContext(Dispatchers.Main.immediate) {
                                         audioFocusAbandoner?.invoke()
                                         _effects.trySend(

@@ -43,6 +43,7 @@ import com.miswolf.app.ui.screens.KaraokeScreen
 import com.miswolf.app.ui.screens.SettingsSheet
 import com.miswolf.app.ui.screens.SingScreen
 import com.miswolf.app.ui.state.DiagnosisUiEvent
+import com.miswolf.app.ui.state.DiagnosisUiState
 import com.miswolf.app.ui.state.HomeUiEvent
 import com.miswolf.app.ui.state.KaraokeUiEvent
 import com.miswolf.app.ui.state.SeparationBannerState
