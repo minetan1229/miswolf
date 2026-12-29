@@ -11,6 +11,7 @@ import com.miswolf.app.nativebridge.MwStatus
 import com.miswolf.app.nativebridge.RealtimePitchSlot
 import com.miswolf.app.storage.MiswolfStorageLayout
 import com.miswolf.app.storage.TakeSummaryRepository
+import com.miswolf.app.ui.canvas.SingCanvasFrameState
 import com.miswolf.app.ui.navigation.SingMode
 import com.miswolf.app.ui.state.SingUiEvent
 import com.miswolf.app.ui.viewmodel.SingViewModel
@@ -90,7 +91,7 @@ class SoloRecordingToDiagnosisE2eTest {
 
         pollReturnCode = 1
         vm.pollRealtimeFrame()
-        assertEquals(4_800L, vm.frameState.latestDisplayFrame)
+        assertEquals(SingCanvasFrameState.computeDisplayFrame(4_800L, 0L), vm.frameState.latestDisplayFrame)
 
         vm.onEvent(SingUiEvent.ToggleRecording)
         runCurrent()
