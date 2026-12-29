@@ -136,6 +136,9 @@ android {
                 if (project.hasProperty("excludeRoborazzi")) {
                     it.exclude("**/MiswolfRoborazziTest.class")
                 }
+                it.testLogging {
+                    events("started", "passed", "failed", "skipped")
+                }
             }
         }
     }
