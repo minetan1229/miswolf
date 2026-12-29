@@ -45,7 +45,7 @@ data class CalibrationProfile(
     fun toDto(engineSampleRateHz: Int = 48_000): CalibrationProfileDto = CalibrationProfileDto(
         schemaVersion = 1,
         routeFingerprint = routeKey,
-        calibratedAtUtc = Instant.ofEpochMilli(updatedAtUtcMs.coerceAtLeast(0L)).toString(),
+        calibratedAtUtc = Instant.ofEpochMilli(updatedAtUtcMs.coerceIn(0L, MAX_EPOCH_MS)).toString(),
         noiseFloorDbfs = noiseFloorDbfs,
         floorClampRatio = floorClampRatio,
         latencyOffsetSamples = latencyOffsetSamples(engineSampleRateHz),
@@ -58,6 +58,7 @@ data class CalibrationProfile(
         const val MAX_LATENCY_MS: Double = 1000.0
         const val MIN_NOISE_FLOOR_DBFS: Float = -120.0f
         const val MAX_NOISE_FLOOR_DBFS: Float = -10.0f
+        const val MAX_EPOCH_MS: Long = 253_402_300_799_999L
 
         fun compositeKey(inputDeviceType: Int, outputDeviceType: Int, sampleRateHz: Int): String =
             "$inputDeviceType:$outputDeviceType:$sampleRateHz"
@@ -241,6 +242,7 @@ class JsonFileCalibrationProfileStore(
             noiseFloorDbfs = noise,
             latencyOffsetMs = latencyMs,
             floorClampRatio = clampRatio,
+            updatedAtUtcMs = profile.updatedAtUtcMs.coerceIn(0L, CalibrationProfile.MAX_EPOCH_MS),
             chestBaseline = sanitizeBaseline(profile.chestBaseline),
             falsettoBaseline = sanitizeBaseline(profile.falsettoBaseline),
         )

@@ -116,7 +116,7 @@ class ModelImportManager(
     ): ModelImportResult {
         if (isSeparationActive()) {
             return ModelImportResult.Failure(
-                statusCode = SeparationStatus.ERR_INVALID_ARG,
+                statusCode = SeparationStatus.ERR_BUSY,
                 userMessage = "音源分離の実行中はモデルを導入できません。完了または一時停止後に再試行してください。",
                 detail = "Separation is currently active",
             )
@@ -165,7 +165,7 @@ class ModelImportManager(
         val availableBytes = runCatching { storageProvider.availableBytes(layout.modelsDir) }.getOrDefault(0L)
         if (availableBytes < requiredBytes) {
             return ModelImportResult.Failure(
-                statusCode = SeparationStatus.ERR_IO_FAILED,
+                statusCode = SeparationStatus.ERR_DISK_FULL,
                 userMessage = "空き容量が不足しているためモデルを導入できません。",
                 detail = "Available $availableBytes < required $requiredBytes bytes",
             )
@@ -269,7 +269,7 @@ class ModelImportManager(
             // Re-check separation exclusivity immediately before promotion.
             if (isSeparationActive()) {
                 return ModelImportResult.Failure(
-                    statusCode = SeparationStatus.ERR_INVALID_ARG,
+                    statusCode = SeparationStatus.ERR_BUSY,
                     userMessage = "音源分離が開始されたためモデル反映を中止しました。",
                     detail = "Separation became active during model import",
                 )

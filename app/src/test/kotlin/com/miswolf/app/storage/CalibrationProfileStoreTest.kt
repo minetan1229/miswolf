@@ -107,4 +107,46 @@ class CalibrationProfileStoreTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun extremeUpdatedAtUtcMsClampsInSanitizeAndToDto() {
+        val tempDir = Files.createTempDirectory("miswolf_cal_epoch_test").toFile()
+        try {
+            val file = File(tempDir, "calibration_profiles.json")
+            val store = JsonFileCalibrationProfileStore(file)
+            val maxKey = CalibrationProfile.compositeKey(1, 2, 48_000)
+            val minKey = CalibrationProfile.compositeKey(3, 4, 48_000)
+            val maxProfile = CalibrationProfile(
+                routeKey = maxKey,
+                inputDeviceType = 1,
+                outputDeviceType = 2,
+                sampleRateHz = 48_000,
+                noiseFloorDbfs = -60.0f,
+                latencyOffsetMs = 0.0,
+                floorClampRatio = 0.0f,
+                updatedAtUtcMs = Long.MAX_VALUE,
+            )
+            val minProfile = maxProfile.copy(
+                routeKey = minKey,
+                inputDeviceType = 3,
+                outputDeviceType = 4,
+                updatedAtUtcMs = Long.MIN_VALUE,
+            )
+
+            assertEquals("9999-12-31T23:59:59.999Z", maxProfile.toDto().calibratedAtUtc)
+            assertEquals("1970-01-01T00:00:00Z", minProfile.toDto().calibratedAtUtc)
+
+            store.save(maxProfile)
+            store.save(minProfile)
+            val reloadedStore = JsonFileCalibrationProfileStore(file)
+            val reloadedMax = reloadedStore.load(maxKey)!!
+            val reloadedMin = reloadedStore.load(minKey)!!
+            assertEquals(CalibrationProfile.MAX_EPOCH_MS, reloadedMax.updatedAtUtcMs)
+            assertEquals(0L, reloadedMin.updatedAtUtcMs)
+            assertEquals("9999-12-31T23:59:59.999Z", reloadedMax.toDto().calibratedAtUtc)
+            assertEquals("1970-01-01T00:00:00Z", reloadedMin.toDto().calibratedAtUtc)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

@@ -112,7 +112,7 @@ class ModelImportManagerTest {
         )
 
         assertTrue(result is ModelImportResult.Failure)
-        assertEquals(SeparationStatus.ERR_INVALID_ARG, (result as ModelImportResult.Failure).statusCode)
+        assertEquals(SeparationStatus.ERR_BUSY, (result as ModelImportResult.Failure).statusCode)
     }
 
     @Test
@@ -131,7 +131,7 @@ class ModelImportManagerTest {
         )
 
         assertTrue(result is ModelImportResult.Failure)
-        assertEquals(SeparationStatus.ERR_IO_FAILED, (result as ModelImportResult.Failure).statusCode)
+        assertEquals(SeparationStatus.ERR_DISK_FULL, (result as ModelImportResult.Failure).statusCode)
     }
 
     @Test
