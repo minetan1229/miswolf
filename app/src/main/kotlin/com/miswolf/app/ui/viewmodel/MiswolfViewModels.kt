@@ -1198,6 +1198,7 @@ class DiagnosisViewModel(
     private val takeAnalysisUseCase: TakeAnalysisUseCase? = null,
     private val controlDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val cleanupScope: CoroutineScope? = null,
+    private val exclusivityCoordinator: AudioSeparationExclusivityCoordinator? = null,
 ) : ViewModel() {
     constructor(savedStateHandle: SavedStateHandle) : this(
         savedStateHandle = savedStateHandle,
@@ -1237,9 +1238,34 @@ class DiagnosisViewModel(
     private var analysisJob: Job? = null
     private var loadPersistedSummaryJob: Job? = null
     private var totalDurationMs: Long = DEFAULT_TOTAL_DURATION_MS
+    private var controlJob: Job? = null
+    internal val sharedAudioFocusRequest = AtomicReference<AudioFocusRequest?>(null)
+    private var audioFocusRequester: ((exclusive: Boolean) -> Boolean)? = null
+    private var audioFocusAbandoner: (() -> Unit)? = null
     private var isAbLoopPlaying: Boolean = false
     private var lastEmittedErrorCode: Int = 0
     private var isUiStarted: Boolean = true
+
+    fun bindAudioFocusHandlers(
+        requester: (exclusive: Boolean) -> Boolean,
+        abandoner: () -> Unit,
+    ) {
+        audioFocusRequester = requester
+        audioFocusAbandoner = abandoner
+    }
+
+    fun clearAudioFocusHandlers() {
+        audioFocusRequester = null
+        audioFocusAbandoner = null
+    }
+
+    fun stopPlaybackOnInterrupt(reason: String) {
+        val ready = _uiState.value as? DiagnosisUiState.Ready
+        if (ready?.isPlaying != true && controlJob?.isActive != true) return
+        stopPlaybackIfActive()
+        updateReady { it.copy(isPlaying = false) }
+        _effects.trySend(UiEffect.ShowSnackbar(reason))
+    }
 
     private val _uiState = MutableStateFlow<DiagnosisUiState>(
         DiagnosisUiState.LoadingSkeleton(takeId = takeId, mode = mode),
@@ -1467,19 +1493,59 @@ class DiagnosisViewModel(
                         _effects.trySend(UiEffect.ShowSnackbar("音声データが退避済みのため再生できません"))
                         return
                     }
+                    val focusGranted = audioFocusRequester?.invoke(false) ?: true
+                    if (!focusGranted) {
+                        _effects.trySend(
+                            UiEffect.ShowSnackbar("他のアプリが音声を使用中のため再生できません"),
+                        )
+                        updateReady { it.copy(isPlaying = false) }
+                        return
+                    }
                     lastEmittedErrorCode = 0
                     val mixPreset = ready.mixPreset
                     val lrSplit = ready.lrSplit
-                    viewModelScope.launch(controlDispatcher) {
-                        val started = startComparePlaybackOnControlLane(0L, mixPreset, lrSplit)
-                        withContext(Dispatchers.Main.immediate) {
-                            if (started) {
-                                if (isUiStarted) {
-                                    startEventPolling()
+                    controlJob?.cancel()
+                    controlJob = viewModelScope.launch(controlDispatcher) {
+                        var audioAcquired = false
+                        var started = false
+                        try {
+                            val coord = exclusivityCoordinator
+                            if (coord != null) {
+                                val res = coord.requestStartAudio()
+                                if (res is AudioStartResult.Denied) {
+                                    withContext(Dispatchers.Main.immediate) {
+                                        audioFocusAbandoner?.invoke()
+                                        _effects.trySend(
+                                            UiEffect.ShowSnackbar("音源分離を停止中のため再生を開始できません"),
+                                        )
+                                        updateReady { it.copy(isPlaying = false) }
+                                    }
+                                    return@launch
                                 }
-                                updateReady { it.copy(isPlaying = true) }
-                            } else {
-                                updateReady { it.copy(isPlaying = false) }
+                                audioAcquired = true
+                            }
+                            started = startComparePlaybackOnControlLane(0L, mixPreset, lrSplit)
+                            withContext(Dispatchers.Main.immediate) {
+                                if (started) {
+                                    if (isUiStarted) {
+                                        startEventPolling()
+                                    }
+                                    updateReady { it.copy(isPlaying = true) }
+                                } else {
+                                    audioFocusAbandoner?.invoke()
+                                    updateReady { it.copy(isPlaying = false) }
+                                }
+                            }
+                        } finally {
+                            if (!started) {
+                                withContext(NonCancellable + Dispatchers.Main.immediate) {
+                                    audioFocusAbandoner?.invoke()
+                                }
+                                if (audioAcquired) {
+                                    withContext(NonCancellable) {
+                                        exclusivityCoordinator?.onAudioStopped()
+                                    }
+                                }
                             }
                         }
                     }
@@ -1546,30 +1612,74 @@ class DiagnosisViewModel(
                         isSongWide = finding.isSongWide,
                         totalDurationMs = totalDurationMs,
                     )
+                    val focusGranted = audioFocusRequester?.invoke(false) ?: true
+                    if (!focusGranted) {
+                        _effects.trySend(
+                            UiEffect.ShowSnackbar("他のアプリが音声を使用中のため再生できません"),
+                        )
+                        isAbLoopPlaying = false
+                        waveformHolder.loopRangeMs.value = null
+                        updateReady { it.copy(isPlaying = false) }
+                        return
+                    }
                     val startFrame = (loopRange?.first ?: 0L) * FRAMES_PER_MS
                     lastEmittedErrorCode = 0
                     val mixPreset = ready.mixPreset
                     val lrSplit = ready.lrSplit
-                    viewModelScope.launch(controlDispatcher) {
-                        val started = startComparePlaybackOnControlLane(startFrame, mixPreset, lrSplit)
-                        if (started) {
-                            val handle = engineHandle
-                            if (handle != 0L) {
-                                gateway.seekMediaFrame(handle, startFrame)
-                            }
-                        }
-                        withContext(Dispatchers.Main.immediate) {
-                            if (started) {
-                                isAbLoopPlaying = true
-                                waveformHolder.loopRangeMs.value = loopRange
-                                if (isUiStarted) {
-                                    startEventPolling()
+                    controlJob?.cancel()
+                    controlJob = viewModelScope.launch(controlDispatcher) {
+                        var audioAcquired = false
+                        var started = false
+                        try {
+                            val coord = exclusivityCoordinator
+                            if (coord != null) {
+                                val res = coord.requestStartAudio()
+                                if (res is AudioStartResult.Denied) {
+                                    withContext(Dispatchers.Main.immediate) {
+                                        audioFocusAbandoner?.invoke()
+                                        _effects.trySend(
+                                            UiEffect.ShowSnackbar("音源分離を停止中のため再生を開始できません"),
+                                        )
+                                        isAbLoopPlaying = false
+                                        waveformHolder.loopRangeMs.value = null
+                                        updateReady { it.copy(isPlaying = false) }
+                                    }
+                                    return@launch
                                 }
-                                updateReady { it.copy(isPlaying = true) }
-                            } else {
-                                isAbLoopPlaying = false
-                                waveformHolder.loopRangeMs.value = null
-                                updateReady { it.copy(isPlaying = false) }
+                                audioAcquired = true
+                            }
+                            started = startComparePlaybackOnControlLane(startFrame, mixPreset, lrSplit)
+                            if (started) {
+                                val handle = engineHandle
+                                if (handle != 0L) {
+                                    gateway.seekMediaFrame(handle, startFrame)
+                                }
+                            }
+                            withContext(Dispatchers.Main.immediate) {
+                                if (started) {
+                                    isAbLoopPlaying = true
+                                    waveformHolder.loopRangeMs.value = loopRange
+                                    if (isUiStarted) {
+                                        startEventPolling()
+                                    }
+                                    updateReady { it.copy(isPlaying = true) }
+                                } else {
+                                    audioFocusAbandoner?.invoke()
+                                    isAbLoopPlaying = false
+                                    waveformHolder.loopRangeMs.value = null
+                                    updateReady { it.copy(isPlaying = false) }
+                                }
+                            }
+                        } finally {
+                            if (!started) {
+                                withContext(NonCancellable + Dispatchers.Main.immediate) {
+                                    audioFocusAbandoner?.invoke()
+                                }
+                                if (audioAcquired) {
+                                    withContext(NonCancellable) {
+                                        exclusivityCoordinator?.onAudioStopped()
+                                    }
+                                }
                             }
                         }
                     }
@@ -1638,18 +1748,29 @@ class DiagnosisViewModel(
     }
 
     private fun stopPlaybackIfActive() {
+        controlJob?.cancel()
+        controlJob = null
         stopEventPolling()
         isAbLoopPlaying = false
         waveformHolder.loopRangeMs.value = null
+        audioFocusAbandoner?.invoke()
         val handle = engineHandle
+        val scope = cleanupScope
         if (handle != 0L) {
-            val scope = cleanupScope
             if (scope != null) {
                 scope.launch(NonCancellable + controlDispatcher) {
                     gateway.stopAndFinalize(handle, LongArray(4), FloatArray(6))
+                    exclusivityCoordinator?.onAudioStopped()
                 }
             } else {
                 gateway.stopAndFinalize(handle, LongArray(4), FloatArray(6))
+                exclusivityCoordinator?.let { coord ->
+                    viewModelScope.launch(NonCancellable) { coord.onAudioStopped() }
+                }
+            }
+        } else {
+            exclusivityCoordinator?.let { coord ->
+                (scope ?: viewModelScope).launch(NonCancellable) { coord.onAudioStopped() }
             }
         }
     }
@@ -1807,6 +1928,8 @@ class DiagnosisViewModel(
 
     override fun onCleared() {
         isCleared.set(true)
+        controlJob?.cancel()
+        controlJob = null
         loadPersistedSummaryJob?.cancel()
         loadPersistedSummaryJob = null
         analysisJob?.cancel()
@@ -1814,15 +1937,17 @@ class DiagnosisViewModel(
         stopEventPolling()
         isAbLoopPlaying = false
         waveformHolder.clear()
+        audioFocusAbandoner?.invoke()
         val handleToDestroy = engineHandle
         engineHandle = 0L
+        val scope = cleanupScope
         if (handleToDestroy != 0L) {
-            val scope = cleanupScope
             if (scope != null) {
                 scope.launch(NonCancellable + controlDispatcher) {
                     gateway.stopAndFinalize(handleToDestroy, LongArray(4), FloatArray(6))
                     gateway.destroy(handleToDestroy)
                     releaseLeaseSynchronously()
+                    exclusivityCoordinator?.onAudioStopped()
                 }
             } else {
                 gateway.stopAndFinalize(handleToDestroy, LongArray(4), FloatArray(6))
@@ -1831,6 +1956,9 @@ class DiagnosisViewModel(
             }
         } else {
             releaseLeaseSynchronously()
+            exclusivityCoordinator?.let { coord ->
+                scope?.launch(NonCancellable) { coord.onAudioStopped() }
+            }
         }
         super.onCleared()
     }
@@ -1859,6 +1987,7 @@ class DiagnosisViewModel(
                     takeAnalysisUseCase = container.takeAnalysisUseCase,
                     controlDispatcher = container.audioControlDispatcher,
                     cleanupScope = container.appScope,
+                    exclusivityCoordinator = container.exclusivityCoordinator,
                 ) as T
             }
         }
