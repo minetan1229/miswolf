@@ -6,7 +6,9 @@ import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
+import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import com.miswolf.app.nativebridge.MwStatus
 import java.io.File
 import java.io.IOException
@@ -26,8 +28,8 @@ import kotlin.math.sin
  * - Never calls `seekTo`.
  * - Rejects DRM / encrypted streams with [MwStatus.ERR_FORMAT_CORRUPT].
  * - Re-reads sample rate, channel count, and PCM encoding on every `INFO_OUTPUT_FORMAT_CHANGED`.
- * - Accepts only `ENCODING_PCM_16BIT` and `ENCODING_PCM_FLOAT` in `ByteOrder.nativeOrder()`.
- * - Duplicates mono (1ch) to stereo L/R; rejects >= 3ch or mid-stream SR/channel changes.
+ * - Accepts `ENCODING_PCM_16BIT`, `ENCODING_PCM_FLOAT`, and (API 31+) `ENCODING_PCM_24BIT_PACKED` / `ENCODING_PCM_32BIT`.
+ * - Duplicates mono (1ch) to stereo L/R, normalizes 3..8ch surround to stereo, and rejects >8ch or mid-stream SR/channel changes.
  * - Enforces 600.0s (26,460,000 frames @ 44.1kHz) limit with [MwStatus.ERR_SONG_TOO_LONG].
  * - Resamples non-44.1kHz streams to 44.1kHz stereo using a stateful windowed-sinc resampler.
  * - Releases codec, extractor, and ParcelFileDescriptor idempotently in [close] / `finally`.
@@ -47,6 +49,8 @@ class MediaCodecSequentialDecoder private constructor(
     private var inputEos = false
     private var outputEos = false
     private var consecutiveTryAgain = 0
+    private var lastProgressElapsedMs: Long = SystemClock.elapsedRealtime()
+    private var channelScratch = FloatArray(MAX_SUPPORTED_CHANNELS)
 
     private var activeSampleRate: Int = -1
     private var activeChannelCount: Int = -1
@@ -60,6 +64,7 @@ class MediaCodecSequentialDecoder private constructor(
     // Raw decoded stereo buffer at activeSampleRate (before resampling).
     private var decodedSourceBuf = FloatArray(DECODED_SCRATCH_FRAMES * 2)
     private var resampler: StreamingStereoResampler? = null
+    private val resamplerSink: (Float, Float) -> Unit = ::appendPendingSingleFrame
 
     private var totalDecodedFrames44k: Long = 0L
 
@@ -90,6 +95,8 @@ class MediaCodecSequentialDecoder private constructor(
             "outInterleaved too small: ${outInterleaved.size} < ${maxFrames * 2}"
         }
 
+        consecutiveTryAgain = 0
+        lastProgressElapsedMs = SystemClock.elapsedRealtime()
         var produced = 0
         while (produced < maxFrames) {
             val available = pendingWriteFrame - pendingReadFrame
@@ -183,9 +190,7 @@ class MediaCodecSequentialDecoder private constructor(
                         }
                         if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
                             outputEos = true
-                            resampler?.flush { l, r ->
-                                appendPendingSingleFrame(l, r)
-                            }
+                            resampler?.flush(resamplerSink)
                         }
                     } finally {
                         codec.releaseOutputBuffer(outIndex, false)
@@ -200,10 +205,11 @@ class MediaCodecSequentialDecoder private constructor(
                 outIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> {
                     if (!madeProgress) {
                         consecutiveTryAgain += 1
-                        if (consecutiveTryAgain > MAX_CONSECUTIVE_TRY_AGAIN) {
+                        val stalledMs = SystemClock.elapsedRealtime() - lastProgressElapsedMs
+                        if (consecutiveTryAgain > MAX_CONSECUTIVE_TRY_AGAIN || stalledMs >= STALL_TIMEOUT_MS) {
                             throw SeparationAbortException(
                                 MwStatus.ERR_FORMAT_CORRUPT,
-                                "MediaCodec stalled: exceeded $MAX_CONSECUTIVE_TRY_AGAIN consecutive INFO_TRY_AGAIN_LATER responses",
+                                "MediaCodec stalled: tryAgain=$consecutiveTryAgain, elapsedMs=$stalledMs",
                             )
                         }
                     }
@@ -211,6 +217,7 @@ class MediaCodecSequentialDecoder private constructor(
             }
             if (madeProgress) {
                 consecutiveTryAgain = 0
+                lastProgressElapsedMs = SystemClock.elapsedRealtime()
             }
         } catch (e: MediaCodec.CodecException) {
             throw SeparationAbortException(
@@ -254,15 +261,13 @@ class MediaCodecSequentialDecoder private constructor(
         if (sr <= 0) {
             throw SeparationAbortException(MwStatus.ERR_FORMAT_CORRUPT, "Invalid sample rate: $sr")
         }
-        if (ch != 1 && ch != 2) {
+        if (ch !in 1..MAX_SUPPORTED_CHANNELS) {
             throw SeparationAbortException(
                 MwStatus.ERR_FORMAT_CORRUPT,
-                "Unsupported channel count: $ch (only 1 or 2 supported)",
+                "Unsupported channel count: $ch (supported: 1..$MAX_SUPPORTED_CHANNELS)",
             )
         }
-        if (encoding != AudioFormat.ENCODING_PCM_16BIT &&
-            encoding != AudioFormat.ENCODING_PCM_FLOAT
-        ) {
+        if (!isSupportedPcmEncoding(encoding)) {
             throw SeparationAbortException(
                 MwStatus.ERR_FORMAT_CORRUPT,
                 "Unsupported PCM encoding: $encoding",
@@ -286,15 +291,15 @@ class MediaCodecSequentialDecoder private constructor(
     }
 
     private fun consumeDecodedPcm(buffer: ByteBuffer) {
-        val bytesPerSample = when (activePcmEncoding) {
-            AudioFormat.ENCODING_PCM_16BIT -> 2
-            AudioFormat.ENCODING_PCM_FLOAT -> 4
-            else -> throw SeparationAbortException(
+        val bytesPerSample = pcmBytesPerSample(activePcmEncoding)
+        if (bytesPerSample <= 0) {
+            throw SeparationAbortException(
                 MwStatus.ERR_FORMAT_CORRUPT,
                 "Unsupported PCM encoding: $activePcmEncoding",
             )
         }
-        val frameBytes = bytesPerSample * activeChannelCount
+        val ch = activeChannelCount
+        val frameBytes = bytesPerSample * ch
         val frameCount = buffer.remaining() / frameBytes
         if (frameCount <= 0) return
 
@@ -303,42 +308,44 @@ class MediaCodecSequentialDecoder private constructor(
             decodedSourceBuf = FloatArray(requiredFloatCount)
         }
 
-        when (activePcmEncoding) {
-            AudioFormat.ENCODING_PCM_16BIT -> {
-                val scale = 1.0f / 32768.0f
-                for (i in 0 until frameCount) {
-                    val left = buffer.short.toFloat() * scale
-                    val right = if (activeChannelCount == 1) left else buffer.short.toFloat() * scale
-                    val base = i * 2
-                    decodedSourceBuf[base] = left
-                    decodedSourceBuf[base + 1] = right
-                }
-            }
+        val is24Bit = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            activePcmEncoding == AudioFormat.ENCODING_PCM_24BIT_PACKED
+        val is32Bit = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            activePcmEncoding == AudioFormat.ENCODING_PCM_32BIT
 
-            AudioFormat.ENCODING_PCM_FLOAT -> {
-                for (i in 0 until frameCount) {
-                    val left = buffer.float
-                    val right = if (activeChannelCount == 1) left else buffer.float
-                    if (!left.isFinite() || !right.isFinite()) {
-                        throw SeparationAbortException(
-                            MwStatus.ERR_NON_FINITE_DETECTED,
-                            "Non-finite decoded PCM sample at frame $i",
-                        )
+        for (i in 0 until frameCount) {
+            for (c in 0 until ch) {
+                val sample = when {
+                    activePcmEncoding == AudioFormat.ENCODING_PCM_16BIT ->
+                        buffer.short.toFloat() * PCM_16_SCALE
+                    activePcmEncoding == AudioFormat.ENCODING_PCM_FLOAT -> {
+                        val f = buffer.float
+                        if (!f.isFinite()) {
+                            throw SeparationAbortException(
+                                MwStatus.ERR_NON_FINITE_DETECTED,
+                                "Non-finite decoded PCM sample at frame $i ch $c",
+                            )
+                        }
+                        f
                     }
-                    val base = i * 2
-                    decodedSourceBuf[base] = left
-                    decodedSourceBuf[base + 1] = right
+                    is24Bit -> readPcm24PackedLittleEndian(buffer) * PCM_24_SCALE
+                    is32Bit -> buffer.int.toFloat() * PCM_32_SCALE
+                    else -> throw SeparationAbortException(
+                        MwStatus.ERR_FORMAT_CORRUPT,
+                        "Unsupported PCM encoding: $activePcmEncoding",
+                    )
                 }
+                channelScratch[c] = sample
             }
+            val base = i * 2
+            downmixFrameToStereo(channelScratch, ch, decodedSourceBuf, base)
         }
 
         val activeResampler = resampler
         if (activeResampler == null) {
             appendPendingStereo(decodedSourceBuf, frameCount)
         } else {
-            activeResampler.process(decodedSourceBuf, frameCount) { l, r ->
-                appendPendingSingleFrame(l, r)
-            }
+            activeResampler.process(decodedSourceBuf, frameCount, resamplerSink)
         }
     }
 
@@ -434,8 +441,113 @@ class MediaCodecSequentialDecoder private constructor(
     companion object {
         const val TARGET_SAMPLE_RATE = 44_100
         const val MAX_PENDING_FRAMES = 2 * 343_980
+        const val MAX_SUPPORTED_CHANNELS = 8
         private const val DEQUEUE_TIMEOUT_US = 10_000L
         private const val MAX_CONSECUTIVE_TRY_AGAIN = 200
+        private const val STALL_TIMEOUT_MS = 5_000L
+        private const val PCM_16_SCALE = 1.0f / 32768.0f
+        private const val PCM_24_SCALE = 1.0f / 8388608.0f
+        private const val PCM_32_SCALE = 1.0f / 2147483648.0f
+        private const val SQRT_HALF = 0.70710677f
+        private const val NORM_5_1 = 1.0f / (1.0f + SQRT_HALF + SQRT_HALF)
+        private const val NORM_7_1 = 1.0f / (1.0f + SQRT_HALF + 0.5f + 0.5f)
+
+        internal fun isSupportedPcmEncoding(encoding: Int): Boolean {
+            if (encoding == AudioFormat.ENCODING_PCM_16BIT ||
+                encoding == AudioFormat.ENCODING_PCM_FLOAT
+            ) {
+                return true
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (encoding == AudioFormat.ENCODING_PCM_24BIT_PACKED ||
+                    encoding == AudioFormat.ENCODING_PCM_32BIT
+                ) {
+                    return true
+                }
+            }
+            return false
+        }
+
+        internal fun pcmBytesPerSample(encoding: Int): Int {
+            return when {
+                encoding == AudioFormat.ENCODING_PCM_16BIT -> 2
+                encoding == AudioFormat.ENCODING_PCM_FLOAT -> 4
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    encoding == AudioFormat.ENCODING_PCM_24BIT_PACKED -> 3
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    encoding == AudioFormat.ENCODING_PCM_32BIT -> 4
+                else -> -1
+            }
+        }
+
+        internal fun readPcm24PackedLittleEndian(buffer: ByteBuffer): Float {
+            val b0 = buffer.get().toInt() and 0xFF
+            val b1 = buffer.get().toInt() and 0xFF
+            val b2 = buffer.get().toInt() // signed high byte for sign extension
+            val signed24 = (b2 shl 16) or (b1 shl 8) or b0
+            return signed24.toFloat()
+        }
+
+        /**
+         * Downmixes 1..8 channels into stereo L/R with gain normalization so full-scale
+         * coherent signals do not clip beyond [-1, 1].
+         */
+        internal fun downmixFrameToStereo(
+            channels: FloatArray,
+            channelCount: Int,
+            outInterleaved: FloatArray,
+            outOffset: Int,
+        ) {
+            when (channelCount) {
+                1 -> {
+                    val m = channels[0]
+                    outInterleaved[outOffset] = m
+                    outInterleaved[outOffset + 1] = m
+                }
+                2 -> {
+                    outInterleaved[outOffset] = channels[0]
+                    outInterleaved[outOffset + 1] = channels[1]
+                }
+                3 -> {
+                    // 3.0 layout (FL, FR, FC): distribute center symmetrically to L and R
+                    val fc = channels[2] * SQRT_HALF
+                    val norm = 1.0f / (1.0f + SQRT_HALF)
+                    outInterleaved[outOffset] = (channels[0] + fc) * norm
+                    outInterleaved[outOffset + 1] = (channels[1] + fc) * norm
+                }
+                6 -> {
+                    // Standard 5.1 layout: FL, FR, FC, LFE, BL, BR
+                    val fc = channels[2] * SQRT_HALF
+                    outInterleaved[outOffset] = (channels[0] + fc + channels[4] * SQRT_HALF) * NORM_5_1
+                    outInterleaved[outOffset + 1] = (channels[1] + fc + channels[5] * SQRT_HALF) * NORM_5_1
+                }
+                8 -> {
+                    // Standard 7.1 layout: FL, FR, FC, LFE, BL, BR, SL, SR
+                    val fc = channels[2] * SQRT_HALF
+                    outInterleaved[outOffset] =
+                        (channels[0] + fc + (channels[4] + channels[6]) * 0.5f) * NORM_7_1
+                    outInterleaved[outOffset + 1] =
+                        (channels[1] + fc + (channels[5] + channels[7]) * 0.5f) * NORM_7_1
+                }
+                else -> {
+                    var sumL = 0.0f
+                    var sumR = 0.0f
+                    var cntL = 0
+                    var cntR = 0
+                    for (c in 0 until channelCount) {
+                        if ((c and 1) == 0) {
+                            sumL += channels[c]
+                            cntL++
+                        } else {
+                            sumR += channels[c]
+                            cntR++
+                        }
+                    }
+                    outInterleaved[outOffset] = if (cntL > 0) sumL / cntL.toFloat() else 0.0f
+                    outInterleaved[outOffset + 1] = if (cntR > 0) sumR / cntR.toFloat() else outInterleaved[outOffset]
+                }
+            }
+        }
         private const val PENDING_BUFFER_INITIAL_FRAMES = 32_768
         private const val DECODED_SCRATCH_FRAMES = 16_384
         private const val SKIP_CHUNK_FRAMES = 16_384
@@ -452,7 +564,7 @@ class MediaCodecSequentialDecoder private constructor(
         ): MediaCodecSequentialDecoder {
             val pfd = context.contentResolver.openFileDescriptor(uri, "r")
                 ?: throw SeparationAbortException(
-                    MwStatus.ERR_IO,
+                    MwStatus.ERR_IO_FAILED,
                     "Unable to open audio URI: $uri",
                 )
             return openFromPfd(pfd, inputSha256)
@@ -517,14 +629,14 @@ class MediaCodecSequentialDecoder private constructor(
             } catch (e: IOException) {
                 releaseQuietly(codec, extractor, pfd)
                 throw SeparationAbortException(
-                    MwStatus.ERR_IO,
+                    MwStatus.ERR_IO_FAILED,
                     "I/O error opening audio stream: ${e.message}",
                     e,
                 )
             } catch (e: SecurityException) {
                 releaseQuietly(codec, extractor, pfd)
                 throw SeparationAbortException(
-                    MwStatus.ERR_IO,
+                    MwStatus.ERR_IO_FAILED,
                     "Permission error opening audio stream: ${e.message}",
                     e,
                 )

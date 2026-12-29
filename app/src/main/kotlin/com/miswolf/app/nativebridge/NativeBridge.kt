@@ -1,51 +1,35 @@
 package com.miswolf.app.nativebridge
 
+import androidx.annotation.Keep
 import java.nio.ByteBuffer
 
 /**
  * Status codes matching DD-1 §4.2 (`mw_status_t`).
  */
-object MwStatus {
-    const val OK: Int = 0
+typealias MwStatus = com.miswolf.domain.contracts.MwStatus
 
-    // Invalid argument / state / buffer
-    const val ERR_INVALID_ARG: Int = -101
-    const val ERR_BUSY: Int = -102
-    const val ERR_INVALID_STATE: Int = -102
-    const val ERR_BUFFER_TOO_SMALL: Int = -103
-    const val ERR_SONG_TOO_LONG: Int = -104
-    const val ERR_CANCELLED: Int = -105
-
-    // Audio engine & calibration
-    const val ERR_AUDIO_OPEN: Int = -201
-    const val ERR_AUDIO_DISCONNECTED: Int = -202
-    const val ERR_FOCUS_LOST: Int = -203
-    const val ERR_ZERO_SILENCE: Int = -204
-    const val ERR_AUDIO_TIMEOUT: Int = -205
-    const val ERR_CALIBRATION_LOW_SNR: Int = -205
-
-    // Feature binary verification
-    const val ERR_CRC_MISMATCH: Int = -301
-    const val ERR_VERSION_MISMATCH: Int = -302
-    const val ERR_NON_FINITE_DETECTED: Int = -303
-    const val ERR_FORMAT_CORRUPT: Int = -304
-
-    // Storage & memory
-    const val ERR_IO: Int = -401
-    const val ERR_DISK_FULL: Int = -402
-    const val ERR_OUT_OF_MEMORY: Int = -402
-
-    // Unexpected internal error
-    const val ERR_INTERNAL: Int = -500
+/**
+ * Slot indices for `nativePollRealtimeFrame` float output matching `MwRealtimePitchSlot` in `contracts_v2.h`.
+ */
+object RealtimePitchSlot {
+    const val F0_MIDI: Int = 0
+    const val SMOOTHED_F0_MIDI: Int = 1
+    const val PITCH_CONFIDENCE: Int = 2
+    const val VOICED_FLAG: Int = 3
+    const val RMS_DBFS: Int = 4
+    const val CLIPPING_FLAG: Int = 5
+    const val DISCONTINUITY_FLAG: Int = 6
+    const val FLOAT_COUNT: Int = 7
 }
 
 /**
- * Direct JNI bridge to `libmiswolf_audio_engine.so`.
+ * Direct JNI bridge to `libmiswolf_native.so`.
  *
  * Method signatures match `cpp/audio_engine/src/jni_bridge.cpp` 1:1 (21 native methods).
  */
+@Keep
 object NativeBridge {
-    private const val LIBRARY_NAME: String = "miswolf_audio_engine"
+    private const val LIBRARY_NAME: String = "miswolf_native"
 
     @Volatile
     var isLoaded: Boolean = false
@@ -56,7 +40,7 @@ object NativeBridge {
     }
 
     /**
-     * Attempts to load `libmiswolf_audio_engine.so` safely without crashing JVM unit tests.
+     * Attempts to load `libmiswolf_native.so` safely without crashing JVM unit tests.
      */
     fun ensureLoaded(): Boolean {
         if (isLoaded) return true
@@ -305,43 +289,65 @@ interface AudioEngineGateway {
  * Default [AudioEngineGateway] delegating directly to [NativeBridge].
  */
 class NativeAudioEngineGateway : AudioEngineGateway {
-    override fun getFormatVersion(): Int = NativeBridge.nativeGetFormatVersion()
+    private fun isValidPath(path: String?): Boolean = path == null || '\u0000' !in path
 
-    override fun getDspAlgoVersion(): Int = NativeBridge.nativeGetDspAlgoVersion()
+    override fun getFormatVersion(): Int =
+        if (NativeBridge.ensureLoaded()) NativeBridge.nativeGetFormatVersion() else 0
+
+    override fun getDspAlgoVersion(): Int =
+        if (NativeBridge.ensureLoaded()) NativeBridge.nativeGetDspAlgoVersion() else 0
 
     override fun verifyDirectBufferV2(
         directBuf: ByteBuffer,
         length: Int,
         expectedSourceMask: Int,
         verifyCrc32: Boolean,
-    ): Int = NativeBridge.nativeVerifyDirectBufferV2(
-        directBuf,
-        length,
-        expectedSourceMask,
-        verifyCrc32,
-    )
+    ): Int {
+        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN_FAILED
+        return NativeBridge.nativeVerifyDirectBufferV2(
+            directBuf,
+            length,
+            expectedSourceMask,
+            verifyCrc32,
+        )
+    }
 
-    override fun create(sampleRateHint: Int): Long = NativeBridge.nativeCreate(sampleRateHint)
+    override fun create(sampleRateHint: Int): Long =
+        if (NativeBridge.ensureLoaded()) NativeBridge.nativeCreate(sampleRateHint) else 0L
 
-    override fun destroy(handle: Long) = NativeBridge.nativeDestroy(handle)
+    override fun destroy(handle: Long) {
+        if (NativeBridge.ensureLoaded() && handle > 0L) NativeBridge.nativeDestroy(handle)
+    }
 
     override fun applyCalibration(
         handle: Long,
         noiseFloorDbfs: Float,
         latencyOffsetSamples: Long,
-    ): Int = NativeBridge.nativeApplyCalibration(handle, noiseFloorDbfs, latencyOffsetSamples)
+    ): Int {
+        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN_FAILED
+        return NativeBridge.nativeApplyCalibration(handle, noiseFloorDbfs, latencyOffsetSamples)
+    }
 
-    override fun runCalibrationPhase(handle: Long, phase: Int, outMetrics: FloatArray): Int =
-        NativeBridge.nativeRunCalibrationPhase(handle, phase, outMetrics)
+    override fun runCalibrationPhase(handle: Long, phase: Int, outMetrics: FloatArray): Int {
+        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN_FAILED
+        return NativeBridge.nativeRunCalibrationPhase(handle, phase, outMetrics)
+    }
 
-    override fun startMetronomePreview(handle: Long, bpm: Float): Int =
-        NativeBridge.nativeStartMetronomePreview(handle, bpm)
+    override fun startMetronomePreview(handle: Long, bpm: Float): Int {
+        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN_FAILED
+        return NativeBridge.nativeStartMetronomePreview(handle, bpm)
+    }
 
-    override fun pollEngineEvent(handle: Long, outEvent: IntArray): Int =
-        NativeBridge.nativePollEngineEvent(handle, outEvent)
+    override fun pollEngineEvent(handle: Long, outEvent: IntArray): Int {
+        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN_FAILED
+        return NativeBridge.nativePollEngineEvent(handle, outEvent)
+    }
 
-    override fun startSolo(handle: Long, outUserPcmPath: String): Int =
-        NativeBridge.nativeStartSolo(handle, outUserPcmPath)
+    override fun startSolo(handle: Long, outUserPcmPath: String): Int {
+        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN_FAILED
+        if (!isValidPath(outUserPcmPath)) return MwStatus.ERR_INVALID_ARG
+        return NativeBridge.nativeStartSolo(handle, outUserPcmPath)
+    }
 
     override fun startKaraoke(
         handle: Long,
@@ -349,16 +355,24 @@ class NativeAudioEngineGateway : AudioEngineGateway {
         refVocalPcmPath: String,
         outUserPcmPath: String,
         startMediaFrame: Long,
-    ): Int = NativeBridge.nativeStartKaraoke(
-        handle,
-        instPcmPath,
-        refVocalPcmPath,
-        outUserPcmPath,
-        startMediaFrame,
-    )
+    ): Int {
+        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN_FAILED
+        if (!isValidPath(instPcmPath) || !isValidPath(refVocalPcmPath) || !isValidPath(outUserPcmPath)) {
+            return MwStatus.ERR_INVALID_ARG
+        }
+        return NativeBridge.nativeStartKaraoke(
+            handle,
+            instPcmPath,
+            refVocalPcmPath,
+            outUserPcmPath,
+            startMediaFrame,
+        )
+    }
 
-    override fun stopAndFinalize(handle: Long, outCounts: LongArray, outRatios: FloatArray): Int =
-        NativeBridge.nativeStopAndFinalize(handle, outCounts, outRatios)
+    override fun stopAndFinalize(handle: Long, outCounts: LongArray, outRatios: FloatArray): Int {
+        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN_FAILED
+        return NativeBridge.nativeStopAndFinalize(handle, outCounts, outRatios)
+    }
 
     override fun startCompare(
         handle: Long,
@@ -366,13 +380,19 @@ class NativeAudioEngineGateway : AudioEngineGateway {
         refVocalPcmPath: String,
         userPcmPath: String,
         startMediaFrame: Long,
-    ): Int = NativeBridge.nativeStartCompare(
-        handle,
-        instPcmPath,
-        refVocalPcmPath,
-        userPcmPath,
-        startMediaFrame,
-    )
+    ): Int {
+        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN_FAILED
+        if (!isValidPath(instPcmPath) || !isValidPath(refVocalPcmPath) || !isValidPath(userPcmPath)) {
+            return MwStatus.ERR_INVALID_ARG
+        }
+        return NativeBridge.nativeStartCompare(
+            handle,
+            instPcmPath,
+            refVocalPcmPath,
+            userPcmPath,
+            startMediaFrame,
+        )
+    }
 
     override fun setCompareMix(
         handle: Long,
@@ -380,16 +400,24 @@ class NativeAudioEngineGateway : AudioEngineGateway {
         userWeight: Float,
         instWeight: Float,
         lrSplit: Boolean,
-    ): Int = NativeBridge.nativeSetCompareMix(handle, refWeight, userWeight, instWeight, lrSplit)
+    ): Int {
+        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN_FAILED
+        return NativeBridge.nativeSetCompareMix(handle, refWeight, userWeight, instWeight, lrSplit)
+    }
 
-    override fun seekMediaFrame(handle: Long, mediaFrame: Long): Int =
-        NativeBridge.nativeSeekMediaFrame(handle, mediaFrame)
+    override fun seekMediaFrame(handle: Long, mediaFrame: Long): Int {
+        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN_FAILED
+        return NativeBridge.nativeSeekMediaFrame(handle, mediaFrame)
+    }
 
     override fun pollRealtimeFrame(
         handle: Long,
         outMediaFrame: LongArray,
         outPitch: FloatArray,
-    ): Int = NativeBridge.nativePollRealtimeFrame(handle, outMediaFrame, outPitch)
+    ): Int {
+        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN_FAILED
+        return NativeBridge.nativePollRealtimeFrame(handle, outMediaFrame, outPitch)
+    }
 
     override fun buildRefFeaturesBin(
         jobId: Long,
@@ -397,13 +425,17 @@ class NativeAudioEngineGateway : AudioEngineGateway {
         sampleFormat: Int,
         sourceType: Int,
         outBinPath: String,
-    ): Int = NativeBridge.nativeBuildRefFeaturesBin(
-        jobId,
-        vocalPcmPath,
-        sampleFormat,
-        sourceType,
-        outBinPath,
-    )
+    ): Int {
+        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN_FAILED
+        if (!isValidPath(vocalPcmPath) || !isValidPath(outBinPath)) return MwStatus.ERR_INVALID_ARG
+        return NativeBridge.nativeBuildRefFeaturesBin(
+            jobId,
+            vocalPcmPath,
+            sampleFormat,
+            sourceType,
+            outBinPath,
+        )
+    }
 
     override fun finalizeSeparatedStems(
         jobId: Long,
@@ -414,20 +446,29 @@ class NativeAudioEngineGateway : AudioEngineGateway {
         corrLr: Double,
         outDirPath: String,
         outTotalSamples48k: LongArray,
-    ): Int = NativeBridge.nativeFinalizeSeparatedStems(
-        jobId,
-        orig44kPath,
-        vocals44kPath,
-        noVocals44kPath,
-        sourceType,
-        corrLr,
-        outDirPath,
-        outTotalSamples48k,
-    )
+    ): Int {
+        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN_FAILED
+        if (!isValidPath(orig44kPath) || !isValidPath(vocals44kPath) || !isValidPath(noVocals44kPath) || !isValidPath(outDirPath)) {
+            return MwStatus.ERR_INVALID_ARG
+        }
+        return NativeBridge.nativeFinalizeSeparatedStems(
+            jobId,
+            orig44kPath,
+            vocals44kPath,
+            noVocals44kPath,
+            sourceType,
+            corrLr,
+            outDirPath,
+            outTotalSamples48k,
+        )
+    }
 
-    override fun cancelJob(jobId: Long) = NativeBridge.nativeCancelJob(jobId)
+    override fun cancelJob(jobId: Long) {
+        if (NativeBridge.ensureLoaded()) NativeBridge.nativeCancelJob(jobId)
+    }
 
-    override fun getJobProgress(jobId: Long): Int = NativeBridge.nativeGetJobProgress(jobId)
+    override fun getJobProgress(jobId: Long): Int =
+        if (NativeBridge.ensureLoaded()) NativeBridge.nativeGetJobProgress(jobId) else 0
 
     override fun extractUserTakeFeatures(
         handle: Long,
@@ -437,13 +478,17 @@ class NativeAudioEngineGateway : AudioEngineGateway {
         agcSuspected: Boolean,
         outDirectBuf: ByteBuffer,
         outWrittenBytes: IntArray,
-    ): Int = NativeBridge.nativeExtractUserTakeFeatures(
-        handle,
-        jobId,
-        userPcmPath,
-        noiseFloorDbfs,
-        agcSuspected,
-        outDirectBuf,
-        outWrittenBytes,
-    )
+    ): Int {
+        if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN_FAILED
+        if (!isValidPath(userPcmPath)) return MwStatus.ERR_INVALID_ARG
+        return NativeBridge.nativeExtractUserTakeFeatures(
+            handle,
+            jobId,
+            userPcmPath,
+            noiseFloorDbfs,
+            agcSuspected,
+            outDirectBuf,
+            outWrittenBytes,
+        )
+    }
 }

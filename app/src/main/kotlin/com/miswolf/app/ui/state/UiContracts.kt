@@ -1,5 +1,6 @@
 package com.miswolf.app.ui.state
 
+import com.miswolf.app.storage.ActiveTakeLeaseManager
 import com.miswolf.app.ui.navigation.SingMode
 import com.miswolf.domain.contracts.BaselineSource
 import com.miswolf.domain.contracts.DiagnosisSummaryDto
@@ -90,6 +91,7 @@ data class HomeUiState(
 
 sealed interface HomeUiEvent {
     data object ClickQuickStartSolo : HomeUiEvent
+    data object ClickOpenKaraokeTab : HomeUiEvent
     data class ClickSong(val songId: String) : HomeUiEvent
     data class ClickLastTake(
         val takeId: String,
@@ -105,14 +107,27 @@ sealed interface HomeUiEvent {
 // Karaoke
 // -----------------------------------------------------------------------------
 
+data class InstalledModelSummary(
+    val modelId: String,
+    val sourceType: Int,
+)
+
 data class KaraokeUiState(
     val songs: List<SongListItem> = emptyList(),
+    val installedModels: List<InstalledModelSummary> = emptyList(),
+    val isImportingModel: Boolean = false,
     val importError: String? = null,
     val separationBanner: SeparationBannerState? = null,
-)
+) {
+    val hasAvailableModel: Boolean
+        get() = installedModels.isNotEmpty()
+}
 
 sealed interface KaraokeUiEvent {
     data object ClickAddSong : KaraokeUiEvent
+    data object ClickImportModel : KaraokeUiEvent
+    data class OnModelManifestSelected(val uri: String) : KaraokeUiEvent
+    data class OnModelOnnxSelected(val uri: String) : KaraokeUiEvent
     data class OnSafUriSelected(val uri: String) : KaraokeUiEvent
     data object DismissImportError : KaraokeUiEvent
     data class ClickSong(val songId: String) : KaraokeUiEvent
@@ -264,6 +279,8 @@ data class CalibrationUiState(
 )
 
 sealed interface CalibrationUiEvent {
+    data class SelectPhase(val phase: CalibrationPhase) : CalibrationUiEvent
+    data object NextPhase : CalibrationUiEvent
     data class StartPhase(val phase: CalibrationPhase) : CalibrationUiEvent
     data object SkipOptionalPhase : CalibrationUiEvent
     data class UpdateManualLatency(val offsetSamples: Long) : CalibrationUiEvent
@@ -308,6 +325,8 @@ sealed interface UiEffect {
     data object NavigateBack : UiEffect
     data class ShowSnackbar(val message: String) : UiEffect
     data object LaunchSafAudioPicker : UiEffect
+    data object LaunchSafModelManifestPicker : UiEffect
+    data object LaunchSafModelOnnxPicker : UiEffect
     data object ShowDiscardRecordingDialog : UiEffect
 }
 
@@ -339,18 +358,24 @@ class LeaseToken internal constructor(
  * Tracks active song/take leases to prevent cache eviction while a screen is active.
  * Always acquires locks in deterministic order: `song_id` -> `take_id`.
  */
-class ActiveTakeLeaseRegistry {
+class ActiveTakeLeaseRegistry(
+    private val storageLeaseManager: ActiveTakeLeaseManager? = null,
+) {
     private val lock = Any()
     private val songRefCounts = HashMap<String, Int>()
     private val takeRefCounts = HashMap<String, Int>()
 
     /**
      * Acquires a lease for [songId] (optional) and [takeId] (optional).
-     * Always acquires `song_id` before `take_id` and records acquisition order deterministically.
+     * Always acquires `song_id` before `take_id` and mirrors active leases into [storageLeaseManager]
+     * when wired so LRU eviction and cache maintenance never delete in-use files.
      */
     fun acquire(songId: String? = null, takeId: String? = null): LeaseToken {
         val normSong = songId?.takeIf { it.isNotBlank() }
         val normTake = takeId?.takeIf { it.isNotBlank() }
+
+        val storageSongLease = normSong?.let { storageLeaseManager?.acquire(ActiveTakeLeaseManager.songKey(it)) }
+        val storageTakeLease = normTake?.let { storageLeaseManager?.acquire(ActiveTakeLeaseManager.takeKey(it)) }
 
         synchronized(lock) {
             if (normSong != null) {
@@ -362,15 +387,20 @@ class ActiveTakeLeaseRegistry {
         }
 
         return LeaseToken(songId = normSong, takeId = normTake) {
-            synchronized(lock) {
-                if (normTake != null) {
-                    val remaining = (takeRefCounts[normTake] ?: 0) - 1
-                    if (remaining <= 0) takeRefCounts.remove(normTake) else takeRefCounts[normTake] = remaining
+            try {
+                synchronized(lock) {
+                    if (normTake != null) {
+                        val remaining = (takeRefCounts[normTake] ?: 0) - 1
+                        if (remaining <= 0) takeRefCounts.remove(normTake) else takeRefCounts[normTake] = remaining
+                    }
+                    if (normSong != null) {
+                        val remaining = (songRefCounts[normSong] ?: 0) - 1
+                        if (remaining <= 0) songRefCounts.remove(normSong) else songRefCounts[normSong] = remaining
+                    }
                 }
-                if (normSong != null) {
-                    val remaining = (songRefCounts[normSong] ?: 0) - 1
-                    if (remaining <= 0) songRefCounts.remove(normSong) else songRefCounts[normSong] = remaining
-                }
+            } finally {
+                storageTakeLease?.close()
+                storageSongLease?.close()
             }
         }
     }

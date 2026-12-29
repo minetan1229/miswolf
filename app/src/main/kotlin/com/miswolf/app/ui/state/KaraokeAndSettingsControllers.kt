@@ -25,10 +25,14 @@ import kotlinx.coroutines.withContext
 import java.util.Locale
 
 class KaraokeStateController(
-    private val metadataResolver: (String) -> SafAudioMetadata?,
+    private val metadataResolver: suspend (String) -> SafAudioMetadata?,
     private val onStartSeparation: (SafAudioMetadata, String) -> Unit = { _, _ -> },
     private val onMiniBarAction: (SeparationMiniBarAction) -> Unit = {},
+    private val onImportModelPair: (suspend (manifestUri: String, onnxUri: String) -> String?)? = null,
 ) {
+    @Volatile
+    private var pendingManifestUri: String? = null
+
     private val _uiState = MutableStateFlow(KaraokeUiState())
     val uiState: StateFlow<KaraokeUiState> = _uiState.asStateFlow()
 
@@ -43,10 +47,41 @@ class KaraokeStateController(
         _uiState.update { it.copy(separationBanner = banner) }
     }
 
-    fun onEvent(event: KaraokeUiEvent) {
+    fun updateInstalledModels(models: List<InstalledModelSummary>) {
+        _uiState.update { it.copy(installedModels = models) }
+    }
+
+    fun showMessage(message: String) {
+        _effects.trySend(UiEffect.ShowSnackbar(message))
+    }
+
+    fun showImportError(message: String?) {
+        _uiState.update { it.copy(importError = message) }
+    }
+
+    suspend fun onEvent(event: KaraokeUiEvent) {
         when (event) {
-            KaraokeUiEvent.ClickAddSong -> {
-                _effects.trySend(UiEffect.LaunchSafAudioPicker)
+            is KaraokeUiEvent.OnModelOnnxSelected -> {
+                val manifestUri = pendingManifestUri
+                pendingManifestUri = null
+                if (manifestUri.isNullOrBlank()) {
+                    _uiState.update {
+                        it.copy(importError = "先にモデルマニフェスト（JSON）を選択してください。")
+                    }
+                    return
+                }
+                val importer = onImportModelPair ?: return
+                _uiState.update { it.copy(isImportingModel = true, importError = null) }
+                try {
+                    val err = importer(manifestUri, event.uri)
+                    if (err != null) {
+                        _uiState.update { it.copy(importError = err) }
+                    } else {
+                        _effects.trySend(UiEffect.ShowSnackbar("分離モデルを導入しました"))
+                    }
+                } finally {
+                    _uiState.update { it.copy(isImportingModel = false) }
+                }
             }
 
             is KaraokeUiEvent.OnSafUriSelected -> {
@@ -66,6 +101,34 @@ class KaraokeStateController(
                     }
                 }
             }
+            else -> onSyncEvent(event)
+        }
+    }
+
+    fun onSyncEvent(event: KaraokeUiEvent) {
+        when (event) {
+            KaraokeUiEvent.ClickAddSong -> {
+                _effects.trySend(UiEffect.LaunchSafAudioPicker)
+            }
+
+            KaraokeUiEvent.ClickImportModel -> {
+                pendingManifestUri = null
+                _effects.trySend(UiEffect.LaunchSafModelManifestPicker)
+            }
+
+            is KaraokeUiEvent.OnModelManifestSelected -> {
+                pendingManifestUri = event.uri
+                _effects.trySend(UiEffect.ShowSnackbar("次にモデル本体（.onnx）を選択してください"))
+                _effects.trySend(UiEffect.LaunchSafModelOnnxPicker)
+            }
+
+            is KaraokeUiEvent.OnModelOnnxSelected -> {
+                error("OnModelOnnxSelected must be dispatched via suspend onEvent()")
+            }
+
+            is KaraokeUiEvent.OnSafUriSelected -> {
+                error("OnSafUriSelected must be dispatched via suspend onEvent()")
+            }
 
             KaraokeUiEvent.DismissImportError -> {
                 _uiState.update { it.copy(importError = null) }
@@ -84,7 +147,7 @@ class KaraokeStateController(
                 if (
                     event.action == SeparationMiniBarAction.RESUME &&
                     banner != null &&
-                    (banner.isThermalWaiting || banner.thermalLevel == ThermalLevel.SEVERE)
+                    (banner.isThermalWaiting || banner.thermalLevel == ThermalLevel.SEVERE || banner.thermalLevel == ThermalLevel.MODERATE)
                 ) {
                     _effects.trySend(
                         UiEffect.ShowSnackbar("端末の温度が下がるまで再開できません。"),

@@ -67,6 +67,8 @@ fun SingScreen(
     modifier: Modifier = Modifier,
     onPollFrame: () -> Unit = {},
     onPickLrcFile: (() -> Unit)? = null,
+    showDiscardDialog: Boolean = false,
+    onDismissDiscardDialog: () -> Unit = {},
 ) {
     val colors = MiswolfTokens.colors
     val typography = MiswolfTokens.typography
@@ -75,10 +77,15 @@ fun SingScreen(
     val iconSize = MiswolfTokens.iconSize
     val stroke = MiswolfTokens.stroke
 
-    var showDiscardDialog by remember { mutableStateOf(false) }
+    var localShowDiscardDialog by remember { mutableStateOf(false) }
+    val discardDialogVisible = localShowDiscardDialog || showDiscardDialog
+    val dismissDiscardDialog = {
+        localShowDiscardDialog = false
+        onDismissDiscardDialog()
+    }
 
     BackHandler(enabled = state.isRecording) {
-        showDiscardDialog = true
+        localShowDiscardDialog = true
     }
 
     val topTitle = state.songTitle ?: if (state.mode == SingMode.SOLO) "ソロ計測" else "カラオケ"
@@ -93,7 +100,7 @@ fun SingScreen(
             title = topTitle,
             onBack = {
                 if (state.isRecording) {
-                    showDiscardDialog = true
+                    localShowDiscardDialog = true
                 } else {
                     onEvent(SingUiEvent.ClickBack)
                 }
@@ -366,9 +373,9 @@ fun SingScreen(
         }
     }
 
-    if (showDiscardDialog) {
+    if (discardDialogVisible) {
         AlertDialog(
-            onDismissRequest = { showDiscardDialog = false },
+            onDismissRequest = dismissDiscardDialog,
             title = {
                 Text(
                     text = "録音を破棄して戻りますか？",
@@ -386,7 +393,7 @@ fun SingScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        showDiscardDialog = false
+                        dismissDiscardDialog()
                         onEvent(SingUiEvent.ConfirmDiscardOnBack)
                     },
                 ) {
@@ -399,7 +406,7 @@ fun SingScreen(
             },
             dismissButton = {
                 TextButton(
-                    onClick = { showDiscardDialog = false },
+                    onClick = dismissDiscardDialog,
                 ) {
                     Text(
                         text = "続ける",

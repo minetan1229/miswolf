@@ -135,13 +135,13 @@ class SeparationOrchestrator(
 
         if (!stagingDir.exists() && !stagingDir.mkdirs()) {
             return SeparationOutcome.Failed(
-                MwStatus.ERR_IO,
+                MwStatus.ERR_IO_FAILED,
                 "Failed to create staging directory: ${stagingDir.absolutePath}",
             )
         }
         if (!songsRootDir.exists() && !songsRootDir.mkdirs()) {
             return SeparationOutcome.Failed(
-                MwStatus.ERR_IO,
+                MwStatus.ERR_IO_FAILED,
                 "Failed to create songs root directory: ${songsRootDir.absolutePath}",
             )
         }
@@ -713,7 +713,7 @@ class SeparationOrchestrator(
         } catch (e: IOException) {
             // Preserve stagingDir on IOException / ENOSPC per DD-5 §8.1.
             return SeparationOutcome.Failed(
-                statusCode = MwStatus.ERR_IO,
+                statusCode = MwStatus.ERR_IO_FAILED,
                 message = e.message ?: "I/O error during separation",
             )
         } finally {
@@ -745,7 +745,7 @@ class SeparationOrchestrator(
 
         if (!outDir.exists() && !outDir.mkdirs()) {
             return SeparationOutcome.Failed(
-                MwStatus.ERR_IO,
+                MwStatus.ERR_IO_FAILED,
                 "Failed to create staging out directory: ${outDir.absolutePath}",
             )
         }

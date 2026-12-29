@@ -5,11 +5,14 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <functional>
 
 namespace miswolf {
 
@@ -43,30 +46,52 @@ bool write_all_fd(int fd, const uint8_t* data, size_t len) noexcept {
     return true;
 }
 
+void fsync_parent_dir(const std::string& path) noexcept {
+    const size_t slash = path.find_last_of('/');
+    const std::string dir = (slash == std::string::npos)
+                                ? std::string(".")
+                                : (slash == 0u ? std::string("/") : path.substr(0u, slash));
+    UniqueFd dfd(::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+    if (dfd.valid()) {
+        (void)::fsync(dfd.get());
+    }
+}
+
 MwStatus atomic_write_file(const std::string& out_path, const uint8_t* data, size_t len) noexcept {
     if (out_path.empty() || (data == nullptr && len > 0u)) {
         return MW_ERR_INVALID_ARG;
     }
-    const std::string tmp_path = out_path + ".tmp";
-    UniqueFd fd(::open(tmp_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600));
-    if (!fd.valid()) {
+    std::string tmp_path = out_path + ".tmp.XXXXXX";
+    const int raw_fd = ::mkstemp(tmp_path.data());
+    if (raw_fd < 0) {
+        return (errno == ENOSPC || errno == EDQUOT) ? MW_ERR_DISK_FULL : MW_ERR_IO_FAILED;
+    }
+    UniqueFd fd(raw_fd);
+    (void)::fcntl(fd.get(), F_SETFD, FD_CLOEXEC);
+    if (::fchmod(fd.get(), 0600) != 0) {
+        fd.reset(-1);
+        ::unlink(tmp_path.c_str());
         return MW_ERR_IO_FAILED;
     }
     if (len > 0u && !write_all_fd(fd.get(), data, len)) {
+        const int err = errno;
         fd.reset(-1);
         ::unlink(tmp_path.c_str());
-        return MW_ERR_IO_FAILED;
+        return (err == ENOSPC || err == EDQUOT) ? MW_ERR_DISK_FULL : MW_ERR_IO_FAILED;
     }
     if (::fsync(fd.get()) != 0) {
+        const int err = errno;
         fd.reset(-1);
         ::unlink(tmp_path.c_str());
-        return MW_ERR_IO_FAILED;
+        return (err == ENOSPC || err == EDQUOT) ? MW_ERR_DISK_FULL : MW_ERR_IO_FAILED;
     }
     fd.reset(-1);
     if (::rename(tmp_path.c_str(), out_path.c_str()) != 0) {
+        const int err = errno;
         ::unlink(tmp_path.c_str());
-        return MW_ERR_IO_FAILED;
+        return (err == ENOSPC || err == EDQUOT) ? MW_ERR_DISK_FULL : MW_ERR_IO_FAILED;
     }
+    fsync_parent_dir(out_path);
     return MW_OK;
 }
 
@@ -243,17 +268,89 @@ MwStatus read_downmix_and_resample_44k_to_48k(const std::string& path_44k,
     return MW_OK;
 }
 
+MwStatus write_float_stream_as_i16_atomic(
+    const std::string& out_path,
+    bool apply_limiter,
+    const std::function<MwStatus(const std::function<MwStatus(const float*, size_t)>&)>& producer) {
+    if (out_path.empty() || !producer) {
+        return MW_ERR_INVALID_ARG;
+    }
+    std::string tmp_path = out_path + ".tmp.XXXXXX";
+    const int raw_fd = ::mkstemp(tmp_path.data());
+    if (raw_fd < 0) {
+        return (errno == ENOSPC || errno == EDQUOT) ? MW_ERR_DISK_FULL : MW_ERR_IO_FAILED;
+    }
+    struct TempFileGuard {
+        std::string path;
+        bool committed = false;
+        ~TempFileGuard() noexcept {
+            if (!committed && !path.empty()) {
+                ::unlink(path.c_str());
+            }
+        }
+    } tmp_guard{tmp_path, false};
+
+    UniqueFd fd(raw_fd);
+    (void)::fcntl(fd.get(), F_SETFD, FD_CLOEXEC);
+    if (::fchmod(fd.get(), 0600) != 0) {
+        fd.reset(-1);
+        return MW_ERR_IO_FAILED;
+    }
+
+    std::vector<int16_t> chunk_i16(16384u);
+    auto write_chunk = [&](const float* data, size_t count) -> MwStatus {
+        size_t pos = 0u;
+        while (pos < count) {
+            const size_t n = std::min(chunk_i16.size(), count - pos);
+            for (size_t i = 0u; i < n; ++i) {
+                const float x = apply_limiter ? soft_knee_limiter_minus1dbfs(data[pos + i]) : data[pos + i];
+                chunk_i16[i] = clamp_float_to_i16(x);
+            }
+            if (!write_all_fd(fd.get(),
+                              reinterpret_cast<const uint8_t*>(chunk_i16.data()),
+                              n * sizeof(int16_t))) {
+                const int err = errno;
+                return (err == ENOSPC || err == EDQUOT) ? MW_ERR_DISK_FULL : MW_ERR_IO_FAILED;
+            }
+            pos += n;
+        }
+        return MW_OK;
+    };
+
+    const MwStatus prod_st = producer(write_chunk);
+    if (prod_st != MW_OK) {
+        fd.reset(-1);
+        ::unlink(tmp_path.c_str());
+        return prod_st;
+    }
+    if (::fsync(fd.get()) != 0) {
+        const int err = errno;
+        fd.reset(-1);
+        ::unlink(tmp_path.c_str());
+        return (err == ENOSPC || err == EDQUOT) ? MW_ERR_DISK_FULL : MW_ERR_IO_FAILED;
+    }
+    fd.reset(-1);
+    if (::rename(tmp_path.c_str(), out_path.c_str()) != 0) {
+        const int err = errno;
+        return (err == ENOSPC || err == EDQUOT) ? MW_ERR_DISK_FULL : MW_ERR_IO_FAILED;
+    }
+    tmp_guard.committed = true;
+    fsync_parent_dir(out_path);
+    return MW_OK;
+}
+
 MwStatus write_float_as_i16_atomic(const std::string& out_path,
                                    const std::vector<float>& samples,
                                    bool apply_limiter) {
-    std::vector<int16_t> pcm(samples.size());
-    for (size_t i = 0; i < samples.size(); ++i) {
-        const float x = apply_limiter ? soft_knee_limiter_minus1dbfs(samples[i]) : samples[i];
-        pcm[i] = clamp_float_to_i16(x);
-    }
-    return atomic_write_file(out_path,
-                             reinterpret_cast<const uint8_t*>(pcm.data()),
-                             pcm.size() * sizeof(int16_t));
+    return write_float_stream_as_i16_atomic(
+        out_path,
+        apply_limiter,
+        [&](const std::function<MwStatus(const float*, size_t)>& emit) -> MwStatus {
+            if (samples.empty()) {
+                return MW_OK;
+            }
+            return emit(samples.data(), samples.size());
+        });
 }
 
 }  // namespace
@@ -485,6 +582,7 @@ MwStatus finalize_separated_stems(uint64_t job_id,
     }
     lease.progress_pct->store(35, std::memory_order_release);
 
+    const size_t vocal_total_samples = vocal_48k.size();
     const std::string ref_vocal_out = out_dir_path + "/ref_vocal.pcm";
     st = write_float_as_i16_atomic(ref_vocal_out, vocal_48k, false);
     if (st != MW_OK) {
@@ -494,6 +592,8 @@ MwStatus finalize_separated_stems(uint64_t job_id,
 
     const std::string inst_out = out_dir_path + "/inst.pcm";
     if (!no_vocals_44k_path.empty()) {
+        // Release vocal_48k immediately before allocating no_vocals_48k to halve peak RSS.
+        std::vector<float>().swap(vocal_48k);
         std::vector<float> no_vocals_48k;
         st = read_downmix_and_resample_44k_to_48k(
             no_vocals_44k_path, corr_lr, lease.cancel_flag.get(), &no_vocals_48k);
@@ -502,6 +602,7 @@ MwStatus finalize_separated_stems(uint64_t job_id,
         }
         lease.progress_pct->store(85, std::memory_order_release);
         st = write_float_as_i16_atomic(inst_out, no_vocals_48k, true);
+        std::vector<float>().swap(no_vocals_48k);
         if (st != MW_OK) {
             return st;
         }
@@ -516,17 +617,39 @@ MwStatus finalize_separated_stems(uint64_t job_id,
             return MW_ERR_CANCELLED;
         }
         const size_t common_len = std::min(orig_48k.size(), vocal_48k.size());
-        std::vector<float> inst_48k;
         VocalSubtractor subtractor;
-        subtractor.process_full(orig_48k.data(), vocal_48k.data(), common_len, inst_48k);
+        // Stream subtracted 1-second chunks directly into atomic int16 writer without
+        // allocating a third full-song float buffer (saves ~115MB + ~58MB on 10-min songs).
+        st = write_float_stream_as_i16_atomic(
+            inst_out,
+            false,
+            [&](const std::function<MwStatus(const float*, size_t)>& emit) -> MwStatus {
+                MwStatus stream_st = MW_OK;
+                const bool ok = subtractor.process_streaming(
+                    orig_48k.data(),
+                    vocal_48k.data(),
+                    common_len,
+                    [&](const float* chunk, size_t len) -> bool {
+                        if (lease.cancel_flag->load(std::memory_order_acquire)) {
+                            stream_st = MW_ERR_CANCELLED;
+                            return false;
+                        }
+                        stream_st = emit(chunk, len);
+                        return stream_st == MW_OK;
+                    });
+                return ok ? MW_OK : (stream_st != MW_OK ? stream_st : MW_ERR_IO_FAILED);
+            });
+        std::vector<float>().swap(orig_48k);
+        std::vector<float>().swap(vocal_48k);
         lease.progress_pct->store(85, std::memory_order_release);
-        st = write_float_as_i16_atomic(inst_out, inst_48k, false);
         if (st != MW_OK) {
             return st;
         }
+    } else {
+        std::vector<float>().swap(vocal_48k);
     }
 
-    *out_total_samples_48k = static_cast<int64_t>(vocal_48k.size());
+    *out_total_samples_48k = static_cast<int64_t>(vocal_total_samples);
     lease.finish(true);
     return MW_OK;
 }
@@ -611,7 +734,7 @@ AudioEngineSession::AudioEngineSession(int32_t sample_rate_hint,
     frame_frontend_.init();
     pitch_tracker_.init(false);
     input_resampler_.init(PolyphaseResampler::Direction::k44100To48000);
-    resampled_48k_buf_.reserve(1200u);
+    resampled_48k_buf_.reserve(1024u * 6u + 32u);
 }
 
 AudioEngineSession::~AudioEngineSession() {
@@ -809,6 +932,18 @@ MwStatus AudioEngineSession::run_calibration_phase_on_control(int32_t phase, flo
         return static_cast<MwStatus>(open_st);
     }
 
+    const int32_t actual_in_sr = backend_->actual_input_sample_rate();
+    const int32_t actual_out_sr = cfg.enable_output ? backend_->actual_output_sample_rate() : kDefaultAudioSampleRateHz;
+    if (actual_in_sr < 8000 || actual_in_sr > 192000 ||
+        (cfg.enable_output &&
+         (actual_in_sr != kDefaultAudioSampleRateHz || actual_out_sr != kDefaultAudioSampleRateHz))) {
+        backend_->close();
+        mixer_.close_all();
+        session_state_.store(static_cast<uint8_t>(SessionState::Idle), std::memory_order_release);
+        active_mode_.store(static_cast<uint8_t>(ActiveMode::None), std::memory_order_release);
+        return MW_ERR_AUDIO_OPEN_FAILED;
+    }
+
     playback_active_.store(cfg.enable_output, std::memory_order_release);
     int32_t start_st = backend_->start();
     if (start_st != MW_OK) {
@@ -822,16 +957,23 @@ MwStatus AudioEngineSession::run_calibration_phase_on_control(int32_t phase, flo
 
     session_state_.store(static_cast<uint8_t>(SessionState::Running), std::memory_order_release);
 
-    // Collect target_samples from recording_spsc_ with a generous timeout.
+    const size_t capture_target_samples =
+        (actual_in_sr == kDefaultAudioSampleRateHz)
+            ? target_samples
+            : static_cast<size_t>(std::ceil(static_cast<double>(target_samples) *
+                                            static_cast<double>(actual_in_sr) /
+                                            static_cast<double>(kDefaultAudioSampleRateHz)));
+
+    // Collect capture_target_samples from recording_spsc_ with a generous timeout.
     std::vector<float> captured;
-    captured.reserve(target_samples);
+    captured.reserve(capture_target_samples);
     std::array<int16_t, 2048> tmp_i16{};
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
 
-    while (captured.size() < target_samples &&
+    while (captured.size() < capture_target_samples &&
            !shutdown_started_.load(std::memory_order_acquire) &&
            backend_->is_running()) {
-        const size_t want = std::min(tmp_i16.size(), target_samples - captured.size());
+        const size_t want = std::min(tmp_i16.size(), capture_target_samples - captured.size());
         const size_t got = recording_spsc_.pop_samples(tmp_i16.data(), want);
         if (got > 0u) {
             for (size_t i = 0; i < got; ++i) {
@@ -855,24 +997,44 @@ MwStatus AudioEngineSession::run_calibration_phase_on_control(int32_t phase, flo
     if (shutdown_started_.load(std::memory_order_acquire)) {
         return MW_ERR_CANCELLED;
     }
-    if (captured.size() < target_samples) {
+    if (captured.size() < capture_target_samples) {
         return MW_ERR_AUDIO_DISCONNECTED;
+    }
+
+    std::vector<float> analysis_48k;
+    const float* analysis_ptr = captured.data();
+    size_t analysis_len = captured.size();
+    if (actual_in_sr != kDefaultAudioSampleRateHz && !captured.empty()) {
+        analysis_48k.resize(target_samples);
+        const double ratio = static_cast<double>(actual_in_sr) / static_cast<double>(kDefaultAudioSampleRateHz);
+        const size_t max_idx = captured.size() - 1u;
+        for (size_t i = 0; i < target_samples; ++i) {
+            const double src_pos = static_cast<double>(i) * ratio;
+            const size_t idx0 = std::min(static_cast<size_t>(src_pos), max_idx);
+            const size_t idx1 = std::min(idx0 + 1u, max_idx);
+            const double frac = src_pos - static_cast<double>(idx0);
+            analysis_48k[i] = static_cast<float>(
+                static_cast<double>(captured[idx0]) * (1.0 - frac) +
+                static_cast<double>(captured[idx1]) * frac);
+        }
+        analysis_ptr = analysis_48k.data();
+        analysis_len = analysis_48k.size();
     }
 
     CalibrationMetrics metrics{};
     MwStatus st = MW_OK;
     if (cphase == CalibrationPhase::SILENCE_NOISE_FLOOR) {
-        st = analyze_phase1_noise_floor(captured.data(), captured.size(), &metrics);
+        st = analyze_phase1_noise_floor(analysis_ptr, analysis_len, &metrics);
     } else if (cphase == CalibrationPhase::LATENCY_LOOPBACK) {
         st = analyze_phase2_latency_gcc_phat(
             chirp_ref.data(),
             chirp_ref.size(),
-            captured.data() + kCalibrationLoopbackPreRollSamples,
+            analysis_ptr + kCalibrationLoopbackPreRollSamples,
             kCalibrationLoopbackWindowSamples,
             &metrics);
     } else {
         st = analyze_phase34_voice_baseline(
-            captured.data(), captured.size(), cphase, noise_floor_dbfs_, &metrics);
+            analysis_ptr, analysis_len, cphase, noise_floor_dbfs_, &metrics);
     }
     metrics.to_array(out_metrics);
     return st;
@@ -1225,6 +1387,9 @@ MwStatus AudioEngineSession::handle_command(const Command& cmd) {
             frame_frontend_.reset_state();
             pitch_tracker_.reset();
             input_resampler_.reset();
+            lin_resample_phase_ = 0.0;
+            lin_resample_prev_ = 0.0f;
+            lin_resample_has_prev_ = false;
             audio_guard_.reset();
             std::fill(hop_ring_2048_.begin(), hop_ring_2048_.end(), 0.0f);
             hop_fill_ = 0u;
@@ -1235,9 +1400,10 @@ MwStatus AudioEngineSession::handle_command(const Command& cmd) {
             pending_drop_valid_ = false;
             current_hop_discontinuity_ = false;
             start_media_frame_ = is_karaoke ? cmd.i64_a : 0;
-            preroll_skip_remaining_ = (is_karaoke && latency_offset_samples_ > 0)
-                                          ? latency_offset_samples_
-                                          : 0;
+            const int64_t clamped_lat =
+                std::clamp<int64_t>(latency_offset_samples_, kLatencyOffsetMin, kLatencyOffsetMax);
+            preroll_skip_remaining_ = (is_karaoke && clamped_lat > 0) ? clamped_lat : 0;
+            preroll_pad_remaining_ = (is_karaoke && clamped_lat < 0) ? (-clamped_lat) : 0;
 
             {
                 std::lock_guard<std::mutex> lock(pending_mu_);
@@ -1269,6 +1435,22 @@ MwStatus AudioEngineSession::handle_command(const Command& cmd) {
             }
 
             input_sample_rate_ = backend_->actual_input_sample_rate();
+            if (input_sample_rate_ < 8000 || input_sample_rate_ > 192000) {
+                backend_->close();
+                close_user_pcm_file(false);
+                mixer_.close_all();
+                session_state_.store(static_cast<uint8_t>(SessionState::Idle), std::memory_order_release);
+                active_mode_.store(static_cast<uint8_t>(ActiveMode::None), std::memory_order_release);
+                return MW_ERR_AUDIO_OPEN_FAILED;
+            }
+            if (is_karaoke && backend_->actual_output_sample_rate() != kDefaultAudioSampleRateHz) {
+                backend_->close();
+                close_user_pcm_file(false);
+                mixer_.close_all();
+                session_state_.store(static_cast<uint8_t>(SessionState::Idle), std::memory_order_release);
+                active_mode_.store(static_cast<uint8_t>(ActiveMode::None), std::memory_order_release);
+                return MW_ERR_AUDIO_OPEN_FAILED;
+            }
             record_to_disk_.store(true, std::memory_order_release);
             playback_active_.store(is_karaoke, std::memory_order_release);
             metronome_active_.store(false, std::memory_order_release);
@@ -1337,6 +1519,13 @@ MwStatus AudioEngineSession::handle_command(const Command& cmd) {
                 return static_cast<MwStatus>(open_st);
             }
 
+            if (backend_->actual_output_sample_rate() != kDefaultAudioSampleRateHz) {
+                backend_->close();
+                mixer_.close_all();
+                session_state_.store(static_cast<uint8_t>(SessionState::Idle), std::memory_order_release);
+                active_mode_.store(static_cast<uint8_t>(ActiveMode::None), std::memory_order_release);
+                return MW_ERR_AUDIO_OPEN_FAILED;
+            }
             playback_active_.store(true, std::memory_order_release);
             metronome_active_.store(false, std::memory_order_release);
             const int32_t start_st = backend_->start();
@@ -1587,12 +1776,21 @@ void AudioEngineSession::drain_input_spsc_to_dsp(bool final_drain) {
                 }
             }
             if (pending_drop_.sample_cursor <= consumed_spsc_cursor_ + got) {
+                const uint64_t sr = static_cast<uint64_t>(std::max(input_sample_rate_, 1));
                 const uint64_t dropped_48k =
-                    (input_sample_rate_ == 44100)
-                        ? (static_cast<uint64_t>(pending_drop_.dropped_samples) * 160u + 73u) / 147u
-                        : static_cast<uint64_t>(pending_drop_.dropped_samples);
+                    (sr == static_cast<uint64_t>(kSampleRateHz))
+                        ? static_cast<uint64_t>(pending_drop_.dropped_samples)
+                        : (static_cast<uint64_t>(pending_drop_.dropped_samples) *
+                               static_cast<uint64_t>(kSampleRateHz) +
+                           sr / 2u) /
+                              sr;
                 discontinuity_samples_48k_ += static_cast<int64_t>(dropped_48k);
-                inject_zero_silence(pending_drop_.dropped_samples);
+                if (input_sample_rate_ == 44100) {
+                    inject_zero_silence(pending_drop_.dropped_samples);
+                } else {
+                    lin_resample_prev_ = 0.0f;
+                    inject_zero_silence(dropped_48k);
+                }
                 had_drop = true;
                 pending_drop_valid_ = false;
             } else {
@@ -1613,24 +1811,53 @@ void AudioEngineSession::drain_input_spsc_to_dsp(bool final_drain) {
             raw_f32[i] = static_cast<float>(raw_i16[i]) * kI16ToFloat;
         }
 
-        if (input_sample_rate_ == 44100) {
+        if (input_sample_rate_ == kSampleRateHz) {
+            process_48k_samples(raw_f32.data(), got, had_drop);
+        } else if (input_sample_rate_ == 44100) {
             resampled_48k_buf_.clear();
             input_resampler_.process(raw_f32.data(), got, resampled_48k_buf_);
             if (!resampled_48k_buf_.empty()) {
                 process_48k_samples(resampled_48k_buf_.data(), resampled_48k_buf_.size(), had_drop);
             }
         } else {
-            process_48k_samples(raw_f32.data(), got, had_drop);
+            // Arbitrary supported input rate (e.g. 16kHz BT HFP, 32kHz, 96kHz) -> 48kHz linear interpolation
+            // using pre-reserved resampled_48k_buf_ without per-block heap growth.
+            resampled_48k_buf_.clear();
+            const double step = static_cast<double>(input_sample_rate_) / static_cast<double>(kSampleRateHz);
+            if (!lin_resample_has_prev_ && got > 0u) {
+                lin_resample_prev_ = raw_f32[0];
+                lin_resample_has_prev_ = true;
+            }
+            const double max_idx = static_cast<double>(got);
+            while (lin_resample_phase_ < max_idx) {
+                const int64_t idx = static_cast<int64_t>(std::floor(lin_resample_phase_));
+                const float frac = static_cast<float>(lin_resample_phase_ - static_cast<double>(idx));
+                const float s0 = (idx <= 0) ? lin_resample_prev_ : raw_f32[static_cast<size_t>(idx - 1)];
+                const float s1 = raw_f32[static_cast<size_t>(std::min<int64_t>(idx, static_cast<int64_t>(got) - 1))];
+                resampled_48k_buf_.push_back(s0 + (s1 - s0) * frac);
+                lin_resample_phase_ += step;
+            }
+            lin_resample_phase_ -= max_idx;
+            if (got > 0u) {
+                lin_resample_prev_ = raw_f32[got - 1u];
+            }
+            if (!resampled_48k_buf_.empty()) {
+                process_48k_samples(resampled_48k_buf_.data(), resampled_48k_buf_.size(), had_drop);
+            }
         }
     }
 
     if (final_drain) {
         // Drain any trailing drop records left when producer hit full SPSC.
         while (pending_drop_valid_ || recording_spsc_.pop_drop(&pending_drop_)) {
+            const uint64_t sr = static_cast<uint64_t>(std::max(input_sample_rate_, 1));
             const uint64_t dropped_48k =
-                (input_sample_rate_ == 44100)
-                    ? (static_cast<uint64_t>(pending_drop_.dropped_samples) * 160u + 73u) / 147u
-                    : static_cast<uint64_t>(pending_drop_.dropped_samples);
+                (sr == static_cast<uint64_t>(kSampleRateHz))
+                    ? static_cast<uint64_t>(pending_drop_.dropped_samples)
+                    : (static_cast<uint64_t>(pending_drop_.dropped_samples) *
+                           static_cast<uint64_t>(kSampleRateHz) +
+                       sr / 2u) /
+                          sr;
             discontinuity_samples_48k_ += static_cast<int64_t>(dropped_48k);
             pending_drop_valid_ = false;
         }
@@ -1649,6 +1876,26 @@ void AudioEngineSession::process_48k_samples(const float* samples, size_t count,
         return;
     }
 
+    if (preroll_pad_remaining_ > 0) {
+        std::array<float, 512> zeros{};
+        while (preroll_pad_remaining_ > 0) {
+            const size_t batch = static_cast<size_t>(
+                std::min<int64_t>(preroll_pad_remaining_, static_cast<int64_t>(zeros.size())));
+            if (record_to_disk_.load(std::memory_order_acquire)) {
+                int wait_spins = 0;
+                while (user_pcm_spsc_.available_write() < batch &&
+                       !io_stop_.load(std::memory_order_acquire) &&
+                       !worker_stop_.load(std::memory_order_acquire) &&
+                       wait_spins < 50) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    ++wait_spins;
+                }
+            }
+            emit_48k_samples(zeros.data(), batch, false);
+            preroll_pad_remaining_ -= static_cast<int64_t>(batch);
+        }
+    }
+
     size_t offset = 0u;
     if (preroll_skip_remaining_ > 0) {
         const size_t skip = static_cast<size_t>(std::min<int64_t>(
@@ -1660,8 +1907,10 @@ void AudioEngineSession::process_48k_samples(const float* samples, size_t count,
         }
     }
 
-    const float* ptr = samples + offset;
-    const size_t n = count - offset;
+    emit_48k_samples(samples + offset, count - offset, discontinuity);
+}
+
+void AudioEngineSession::emit_48k_samples(const float* ptr, size_t n, bool discontinuity) {
 
     // Push 48kHz mono I16 to IoThread SPSC for user.pcm persistence.
     if (record_to_disk_.load(std::memory_order_acquire)) {
@@ -1838,6 +2087,15 @@ uint64_t HandleTable::create(int32_t sample_rate_hint, std::unique_ptr<IAudioBac
         return 0u;
     }
     std::lock_guard<std::mutex> lock(mu_);
+    if (next_handle_ == 0u) {
+        next_handle_ = 1u;
+    }
+    while (map_.find(next_handle_) != map_.end()) {
+        ++next_handle_;
+        if (next_handle_ == 0u) {
+            next_handle_ = 1u;
+        }
+    }
     const uint64_t handle = next_handle_++;
     map_.emplace(handle, std::move(session));
     return handle;

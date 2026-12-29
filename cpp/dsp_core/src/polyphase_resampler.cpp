@@ -1,8 +1,8 @@
 #include "miswolf/polyphase_resampler.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
-#include <cstring>
 
 namespace miswolf {
 namespace {
@@ -106,42 +106,68 @@ void PolyphaseResampler::reset() noexcept {
     total_in_ = 0u;
     total_out_ = 0u;
     flushed_ = false;
-    history_.assign(delay_samples_, 0.0f);
+    history_ring_.fill(0.0f);
+    ring_read_ = 0u;
+    ring_write_ = delay_samples_;
+    ring_buffered_ = delay_samples_;
 }
 
 size_t PolyphaseResampler::process_internal(const float* in, size_t in_count, std::vector<float>& out, bool count_input) {
-    if (in == nullptr || in_count == 0) {
+    if (in == nullptr || in_count == 0 || coeffs_.empty()) {
         return 0;
     }
     const size_t prev_out_size = out.size();
     if (count_input) {
         total_in_ += in_count;
     }
-    history_.reserve(history_.size() + in_count);
-    for (size_t i = 0; i < in_count; ++i) {
-        history_.push_back(sanitize_sample(in[i]));
-    }
 
-    size_t consumed = 0;
-    while (history_.size() - consumed >= kTapsPerPhase) {
-        const float* branch = &coeffs_[static_cast<size_t>(phase_) * kTapsPerPhase];
-        double acc = 0.0;
-        const float* base = &history_[consumed + kTapsPerPhase - 1u];
-        for (uint32_t j = 0; j < kTapsPerPhase; ++j) {
-            acc += static_cast<double>(branch[j]) * static_cast<double>(base[-static_cast<ptrdiff_t>(j)]);
+    // Overflow-safe pre-reserve via quotient/remainder decomposition to avoid repeated reallocations.
+    const size_t up = static_cast<size_t>(up_);
+    const size_t down = static_cast<size_t>(down_);
+    const size_t q = in_count / down;
+    const size_t r = in_count % down;
+    const size_t avail = out.max_size() - out.size();
+    if (q <= avail / up) {
+        const size_t base_est = q * up;
+        const size_t rem_est = (r * up + down - 1u) / down;
+        size_t est_out = avail;
+        if (rem_est <= avail - base_est) {
+            const size_t sum = base_est + rem_est;
+            est_out = (avail - sum >= 2u) ? (sum + 2u) : avail;
         }
-        out.push_back(static_cast<float>(acc));
-        ++total_out_;
-
-        const uint32_t next_phase = phase_ + down_;
-        const uint32_t step_in = next_phase / up_;
-        phase_ = next_phase % up_;
-        consumed += step_in;
+        if (out.capacity() - out.size() < est_out) {
+            out.reserve(out.size() + est_out);
+        }
     }
 
-    if (consumed > 0) {
-        history_.erase(history_.begin(), history_.begin() + static_cast<ptrdiff_t>(consumed));
+    const float* const coeffs_data = coeffs_.data();
+    for (size_t i = 0; i < in_count; ++i) {
+        const float sample = sanitize_sample(in[i]);
+        const size_t w = ring_write_ & kRingMask;
+        history_ring_[w] = sample;
+        history_ring_[w + kRingSize] = sample;
+        ring_write_ = (w + 1u) & kRingMask;
+        ++ring_buffered_;
+
+        while (ring_buffered_ >= kTapsPerPhase) {
+            const float* const branch = coeffs_data + static_cast<size_t>(phase_) * kTapsPerPhase;
+            // Mirrored ring guarantees [ring_read_, ring_read_ + kTapsPerPhase - 1] is strictly contiguous.
+            const float* const base = &history_ring_[ring_read_ + kTapsPerPhase - 1u];
+            double acc = 0.0;
+            for (uint32_t j = 0; j < kTapsPerPhase; ++j) {
+                acc += static_cast<double>(branch[j]) * static_cast<double>(base[-static_cast<ptrdiff_t>(j)]);
+            }
+            out.push_back(static_cast<float>(acc));
+            ++total_out_;
+
+            const uint32_t next_phase = phase_ + down_;
+            const uint32_t step_in = next_phase / up_;
+            phase_ = next_phase % up_;
+            ring_read_ = (ring_read_ + step_in) & kRingMask;
+            ring_buffered_ -= step_in;
+        }
     }
+
     return out.size() - prev_out_size;
 }
 
@@ -162,7 +188,7 @@ size_t PolyphaseResampler::flush(std::vector<float>& out) {
         return 0;
     }
     const size_t prev_size = out.size();
-    const std::vector<float> zeros(kTapsPerPhase + 8u, 0.0f);
+    std::array<float, kTapsPerPhase + 8u> zeros{};
     process_internal(zeros.data(), zeros.size(), out, false);
     if (total_out_ > expected_total) {
         const size_t excess = static_cast<size_t>(total_out_ - expected_total);
@@ -247,6 +273,10 @@ VocalSubtractor::VocalSubtractor() : fft_8192_(8192u) {
     for (size_t i = 0; i < kOlaSamples; ++i) {
         hann_ola_[i] = static_cast<float>(0.5 * (1.0 - std::cos(kPi * static_cast<double>(i) / static_cast<double>(kOlaSamples))));
     }
+    prev_tail_.resize(kOlaSamples, 0.0f);
+    cur_.resize(kChunkSamples + kOlaSamples, 0.0f);
+    chunk_out_.resize(kChunkSamples, 0.0f);
+    shifted_vocal_.resize(kChunkSamples + kOlaSamples, 0.0f);
 }
 
 void VocalSubtractor::reset() noexcept {
@@ -256,13 +286,80 @@ void VocalSubtractor::reset() noexcept {
 
 float VocalSubtractor::estimate_fractional_delay(const float* mix, const float* vocal, size_t len) noexcept {
     const size_t n = std::min<size_t>(len, 4096u);
+    if (n < 128u) {
+        return 0.0f;
+    }
+
+    // O(L) block-energy selection of the 4,096-sample window inside [0, len) with maximum
+    // vocal energy (512-sample blocks summed over 8 blocks = 4,096 samples, zero cancellation,
+    // zero heap allocation and no length cap via 8-block circular ring).
+    size_t best_offset = 0u;
+    double best_voc_energy = -1.0;
+    constexpr size_t kBlock = kDelayBlockSamples;
+    constexpr size_t kBlocksPerWin = 8u;  // 8 * 512 = 4096
+    if (len <= n || n < kBlock * kBlocksPerWin) {
+        double e = 0.0;
+        for (size_t i = 0u; i < n; ++i) {
+            const double vs = static_cast<double>(sanitize_sample(vocal[i]));
+            e += vs * vs;
+        }
+        best_voc_energy = e;
+        best_offset = 0u;
+    } else {
+        const size_t num_full_blocks = len / kBlock;
+        std::array<double, kBlocksPerWin> win_blocks{};
+        for (size_t b = 0u; b < num_full_blocks; ++b) {
+            double e = 0.0;
+            const size_t base = b * kBlock;
+            for (size_t i = 0u; i < kBlock; ++i) {
+                const double vs = static_cast<double>(sanitize_sample(vocal[base + i]));
+                e += vs * vs;
+            }
+            win_blocks[b % kBlocksPerWin] = e;
+            if (b + 1u >= kBlocksPerWin) {
+                const size_t start_block = b + 1u - kBlocksPerWin;
+                double win_e = 0.0;
+                for (size_t k = 0u; k < kBlocksPerWin; ++k) {
+                    win_e += win_blocks[(start_block + k) % kBlocksPerWin];
+                }
+                if (win_e > best_voc_energy) {
+                    best_voc_energy = win_e;
+                    best_offset = start_block * kBlock;
+                }
+            }
+        }
+        const size_t max_offset = len - n;
+        if (max_offset % kBlock != 0u) {
+            double tail_e = 0.0;
+            for (size_t i = 0u; i < n; ++i) {
+                const double vs = static_cast<double>(sanitize_sample(vocal[max_offset + i]));
+                tail_e += vs * vs;
+            }
+            if (tail_e > best_voc_energy) {
+                best_voc_energy = tail_e;
+                best_offset = max_offset;
+            }
+        }
+    }
+    if (best_voc_energy < 1e-8) {
+        return 0.0f;
+    }
+
     std::fill(mr_.begin(), mr_.end(), 0.0f);
     std::fill(mi_.begin(), mi_.end(), 0.0f);
     std::fill(vr_.begin(), vr_.end(), 0.0f);
     std::fill(vi_.begin(), vi_.end(), 0.0f);
+
+    double mix_energy = 0.0;
     for (size_t i = 0; i < n; ++i) {
-        mr_[i] = sanitize_sample(mix[i]);
-        vr_[i] = sanitize_sample(vocal[i]);
+        const float ms = sanitize_sample(mix[best_offset + i]);
+        const float vs = sanitize_sample(vocal[best_offset + i]);
+        mr_[i] = ms;
+        vr_[i] = vs;
+        mix_energy += static_cast<double>(ms) * static_cast<double>(ms);
+    }
+    if (mix_energy < 1e-8) {
+        return 0.0f;
     }
 
     fft_8192_.forward_complex(mr_.data(), mi_.data());
@@ -305,18 +402,20 @@ float VocalSubtractor::estimate_fractional_delay(const float* mix, const float* 
     return std::isfinite(result) ? result : 0.0f;
 }
 
-void VocalSubtractor::process_full(const float* mix,
-                                   const float* vocal,
-                                   size_t total_samples,
-                                   std::vector<float>& inst_out) {
-    inst_out.assign(total_samples, 0.0f);
-    if (mix == nullptr || vocal == nullptr || total_samples == 0) {
-        return;
+bool VocalSubtractor::process_streaming(const float* mix,
+                                        const float* vocal,
+                                        size_t total_samples,
+                                        const std::function<bool(const float*, size_t)>& sink) {
+    if (total_samples == 0u) {
+        reset();
+        return true;
+    }
+    if (mix == nullptr || vocal == nullptr || !sink) {
+        return false;
     }
     reset();
 
-    std::vector<float> prev_tail(kOlaSamples, 0.0f);
-    std::vector<float> cur(kChunkSamples + kOlaSamples, 0.0f);
+    std::fill(prev_tail_.begin(), prev_tail_.end(), 0.0f);
     bool has_prev = false;
 
     for (size_t start = 0; start < total_samples; start += kChunkSamples) {
@@ -331,16 +430,21 @@ void VocalSubtractor::process_full(const float* mix,
         const double v_rms_db = 20.0 * std::log10(std::max(std::sqrt(v_energy / static_cast<double>(chunk_len)), 1e-6));
 
         float alpha = 0.0f;
-        float d_hat = 0.0f;
         if (v_rms_db >= -50.0) {
-            d_hat = estimate_fractional_delay(mix + start, vocal + start, chunk_len);
+            const float d_hat = estimate_fractional_delay(mix + start, vocal + start, chunk_len);
             double dot_mv = 0.0;
             double dot_vv = 0.0;
+            // Single-pass Lagrange-3 interpolation cached into shifted_vocal_ for both gain estimation and subtraction.
             for (size_t i = 0; i < chunk_len; ++i) {
+                const float vs_f = lagrange3(vocal, total_samples, static_cast<double>(start + i) - d_hat);
+                shifted_vocal_[i] = vs_f;
                 const double ms = static_cast<double>(sanitize_sample(mix[start + i]));
-                const double vs = static_cast<double>(lagrange3(vocal, total_samples, static_cast<double>(start + i) - d_hat));
+                const double vs = static_cast<double>(vs_f);
                 dot_mv += ms * vs;
                 dot_vv += vs * vs;
+            }
+            for (size_t i = chunk_len; i < ext_len; ++i) {
+                shifted_vocal_[i] = lagrange3(vocal, total_samples, static_cast<double>(start + i) - d_hat);
             }
             const double ratio = dot_mv / std::max(dot_vv, 1e-12);
             const float raw_alpha = std::isfinite(ratio)
@@ -356,32 +460,56 @@ void VocalSubtractor::process_full(const float* mix,
             alpha = ema_alpha_;
         }
 
-        for (size_t i = 0; i < ext_len; ++i) {
-            const float ms = sanitize_sample(mix[start + i]);
-            const float vs = (alpha > 0.0f)
-                                 ? lagrange3(vocal, total_samples, static_cast<double>(start + i) - d_hat)
-                                 : 0.0f;
-            cur[i] = ms - alpha * vs;
+        if (alpha > 0.0f) {
+            for (size_t i = 0; i < ext_len; ++i) {
+                const float ms = sanitize_sample(mix[start + i]);
+                cur_[i] = ms - alpha * shifted_vocal_[i];
+            }
+        } else {
+            for (size_t i = 0; i < ext_len; ++i) {
+                cur_[i] = sanitize_sample(mix[start + i]);
+            }
         }
 
         const size_t blend_len = has_prev ? std::min(kOlaSamples, chunk_len) : 0u;
         for (size_t i = 0; i < blend_len; ++i) {
             const float w = hann_ola_[i];
-            inst_out[start + i] = soft_knee_limiter_minus1dbfs((1.0f - w) * prev_tail[i] + w * cur[i]);
+            chunk_out_[i] = soft_knee_limiter_minus1dbfs((1.0f - w) * prev_tail_[i] + w * cur_[i]);
         }
         for (size_t i = blend_len; i < chunk_len; ++i) {
-            inst_out[start + i] = soft_knee_limiter_minus1dbfs(cur[i]);
+            chunk_out_[i] = soft_knee_limiter_minus1dbfs(cur_[i]);
+        }
+
+        if (!sink(chunk_out_.data(), chunk_len)) {
+            return false;
         }
 
         if (start + kChunkSamples < total_samples) {
             const size_t tail_avail = ext_len - chunk_len;
-            std::fill(prev_tail.begin(), prev_tail.end(), 0.0f);
+            std::fill(prev_tail_.begin(), prev_tail_.end(), 0.0f);
             for (size_t i = 0; i < tail_avail; ++i) {
-                prev_tail[i] = cur[chunk_len + i];
+                prev_tail_[i] = cur_[chunk_len + i];
             }
             has_prev = true;
         }
     }
+    return true;
+}
+
+void VocalSubtractor::process_full(const float* mix,
+                                   const float* vocal,
+                                   size_t total_samples,
+                                   std::vector<float>& inst_out) {
+    inst_out.assign(total_samples, 0.0f);
+    if (mix == nullptr || vocal == nullptr || total_samples == 0) {
+        return;
+    }
+    size_t written = 0u;
+    process_streaming(mix, vocal, total_samples, [&](const float* chunk, size_t len) -> bool {
+        std::copy(chunk, chunk + len, inst_out.data() + written);
+        written += len;
+        return true;
+    });
 }
 
 }  // namespace miswolf

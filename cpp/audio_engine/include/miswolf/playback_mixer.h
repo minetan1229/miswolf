@@ -256,8 +256,8 @@ private:
                    size_t target_samples,
                    uint64_t epoch) noexcept;
 
-    float read_track_sample_rt(size_t track_idx, uint64_t epoch, bool* out_underrun, bool* out_eof) noexcept;
-    void sync_seek_epoch_rt(uint64_t latest_epoch) noexcept;
+    float read_track_sample_rt(size_t track_idx, bool track_open, uint64_t epoch, bool* out_underrun, bool* out_eof) noexcept;
+    void sync_seek_epoch_rt(uint64_t latest_epoch, const std::array<bool, kNumTracks>& track_open_burst) noexcept;
     void trigger_equal_power_xfade_rt() noexcept;
 
     // Single contiguous 768 KiB resident buffer allocated once at construction.
@@ -269,14 +269,16 @@ private:
     std::array<TrackSource, kNumTracks> sources_{};
     std::array<std::atomic<bool>, kNumTracks> track_open_atomic_{};
 
-    // Seek coordination (atomic coalescing).
+    // Seek coordination (coherent non-RT request mutex + atomic epoch visibility).
+    std::mutex seek_req_mutex_;
     std::atomic<uint64_t> requested_seek_epoch_{1};
-    std::atomic<uint64_t> requested_seek_frame_{0};
+    uint64_t requested_seek_frame_{0};
+    std::atomic<uint64_t> io_applied_seek_frame_{0};
     std::atomic<uint64_t> io_applied_seek_epoch_{0};
     std::atomic<uint64_t> rt_seek_epoch_{0};
     std::atomic<uint64_t> media_frame_pos_{0};
     std::atomic<bool> all_eof_{false};
-    std::atomic<bool> io_error_{false};
+    mutable std::atomic<bool> io_error_{false};
     std::atomic<uint64_t> underrun_count_{0};
 
     // Mixer controls (atomic, read once per burst in RT callback).

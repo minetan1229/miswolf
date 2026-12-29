@@ -4,6 +4,9 @@ project(miswolf_native LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+
+# Ensure 64-bit off_t for pread/lseek on 32-bit ABIs.
+add_compile_definitions(_FILE_OFFSET_BITS=64)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 option(MISWOLF_BUILD_TESTS "Build Linux host ctest suite" ON)

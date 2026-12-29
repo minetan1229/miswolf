@@ -43,6 +43,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import com.miswolf.app.R
 import com.miswolf.app.karaoke.KaraokeImportValidator
 import com.miswolf.app.ui.components.MiswolfCard
+import com.miswolf.app.ui.components.MiswolfPrimaryButton
+import com.miswolf.app.ui.components.MiswolfSecondaryButton
 import com.miswolf.app.ui.components.SongCoverThumbnail
 import com.miswolf.app.ui.state.KaraokeUiEvent
 import com.miswolf.app.ui.state.KaraokeUiState
@@ -114,43 +116,76 @@ fun KaraokeScreen(
 
         Spacer(modifier = Modifier.height(spacing.lg))
 
-        // Add song button & duration note
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = spacing.screenMargin),
-        ) {
-            Button(
-                onClick = { onEvent(KaraokeUiEvent.ClickAddSong) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = heights.primaryMin),
-                shape = RoundedCornerShape(radius.pill),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.primary,
-                    contentColor = colors.onPrimary,
-                ),
+        // Model onboarding / Empty State CTA when no separation model is installed
+        if (!state.hasAvailableModel) {
+            MiswolfCard(
+                modifier = Modifier.padding(horizontal = spacing.screenMargin),
+                containerColor = colors.surface,
             ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_add),
-                    contentDescription = null,
-                    tint = colors.onPrimary,
-                    modifier = Modifier.size(iconSize.md),
-                )
-                Spacer(modifier = Modifier.width(spacing.sm))
                 Text(
-                    text = "曲を追加",
+                    text = "音源分離モデルが未導入です",
                     style = typography.heading,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+                    color = colors.ink,
+                    modifier = Modifier.semantics { heading() },
+                )
+                Spacer(modifier = Modifier.height(spacing.xs))
+                Text(
+                    text = "カラオケ曲を追加するには、MIT / Apache-2.0 準拠の model_manifest.json と ONNX モデルを導入してください。",
+                    style = typography.sub,
+                    color = colors.inkSecondary,
+                )
+                Spacer(modifier = Modifier.height(spacing.md))
+                MiswolfPrimaryButton(
+                    text = if (state.isImportingModel) "モデル検証中..." else "モデルを導入（JSON + ONNX）",
+                    enabled = !state.isImportingModel,
+                    onClick = { onEvent(KaraokeUiEvent.ClickImportModel) },
                 )
             }
-            Spacer(modifier = Modifier.height(spacing.xs))
-            Text(
-                text = "最大 10 分までの音声ファイルに対応",
-                style = typography.sub,
-                color = colors.inkSecondary,
-            )
+        } else {
+            // Add song button & duration note
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = spacing.screenMargin),
+            ) {
+                Button(
+                    onClick = { onEvent(KaraokeUiEvent.ClickAddSong) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = heights.primaryMin),
+                    shape = RoundedCornerShape(radius.pill),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.primary,
+                        contentColor = colors.onPrimary,
+                    ),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_add),
+                        contentDescription = null,
+                        tint = colors.onPrimary,
+                        modifier = Modifier.size(iconSize.md),
+                    )
+                    Spacer(modifier = Modifier.width(spacing.sm))
+                    Text(
+                        text = "曲を追加",
+                        style = typography.heading,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(modifier = Modifier.height(spacing.xs))
+                Text(
+                    text = "最大 10 分までの音声ファイルに対応（導入済みモデル: ${state.installedModels.first().modelId}）",
+                    style = typography.sub,
+                    color = colors.inkSecondary,
+                )
+                Spacer(modifier = Modifier.height(spacing.sm))
+                MiswolfSecondaryButton(
+                    text = if (state.isImportingModel) "モデル検証中..." else "モデルを追加・更新",
+                    enabled = !state.isImportingModel,
+                    onClick = { onEvent(KaraokeUiEvent.ClickImportModel) },
+                )
+            }
         }
 
         // Import error alert card

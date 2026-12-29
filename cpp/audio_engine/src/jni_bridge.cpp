@@ -65,12 +65,25 @@ bool jstring_to_utf8(JNIEnv* env, jstring jstr, std::string* out) {
     out->reserve(static_cast<size_t>(len));
     for (jsize i = 0; i < len; ++i) {
         uint32_t cp = static_cast<uint32_t>(u16[i]);
-        if (cp >= 0xD800u && cp <= 0xDBFFu && (i + 1) < len) {
-            const uint32_t lo = static_cast<uint32_t>(u16[i + 1]);
-            if (lo >= 0xDC00u && lo <= 0xDFFFu) {
-                cp = 0x10000u + (((cp - 0xD800u) << 10) | (lo - 0xDC00u));
-                ++i;
+        if (cp == 0u) {
+            out->clear();
+            return false;
+        }
+        if (cp >= 0xD800u && cp <= 0xDBFFu) {
+            if ((i + 1) >= len) {
+                out->clear();
+                return false;
             }
+            const uint32_t lo = static_cast<uint32_t>(u16[i + 1]);
+            if (lo < 0xDC00u || lo > 0xDFFFu) {
+                out->clear();
+                return false;
+            }
+            cp = 0x10000u + (((cp - 0xD800u) << 10) | (lo - 0xDC00u));
+            ++i;
+        } else if (cp >= 0xDC00u && cp <= 0xDFFFu) {
+            out->clear();
+            return false;
         }
         if (cp <= 0x7Fu) {
             out->push_back(static_cast<char>(cp));
@@ -349,6 +362,9 @@ Java_com_miswolf_app_nativebridge_NativeBridge_nativeStopAndFinalize(
         const jlong jcounts[4]{counts[0], counts[1], counts[2], counts[3]};
         const jfloat jratios[6]{ratios[0], ratios[1], ratios[2], ratios[3], ratios[4], ratios[5]};
         env->SetLongArrayRegion(out_counts, 0, 4, jcounts);
+        if (clear_jni_exception(env)) {
+            return miswolf::MW_ERR_INTERNAL;
+        }
         env->SetFloatArrayRegion(out_ratios, 0, 6, jratios);
         if (clear_jni_exception(env)) {
             return miswolf::MW_ERR_INTERNAL;
@@ -458,6 +474,9 @@ Java_com_miswolf_app_nativebridge_NativeBridge_nativePollRealtimeFrame(
             const jfloat jfloats[7]{
                 floats[0], floats[1], floats[2], floats[3], floats[4], floats[5], floats[6]};
             env->SetLongArrayRegion(out_media_frame, 0, 2, jlongs);
+            if (clear_jni_exception(env)) {
+                return miswolf::MW_ERR_INTERNAL;
+            }
             env->SetFloatArrayRegion(out_pitch, 0, 7, jfloats);
             if (clear_jni_exception(env)) {
                 return miswolf::MW_ERR_INTERNAL;

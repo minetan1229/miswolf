@@ -1,4 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">miswolf</string>
+    <string name="separation_notification_channel_name">音源分離</string>
+    <string name="separation_notification_channel_description">カラオケ用の音源分離の進行状況を表示します</string>
+    <string name="separation_notification_title">音源分離を実行中</string>
+    <string name="separation_notification_preparing">音源分離を準備中</string>
+    <string name="separation_notification_progress">音源分離中（%1$d%%）</string>
+    <string name="separation_notification_progress_with_title">%1$s を分離中（%2$d%%）</string>
+    <string name="separation_notification_paused">音源分離を一時停止中（%1$d%%）</string>
+    <string name="separation_notification_thermal_waiting">端末温度の低下を待機中（%1$d%%）</string>
 </resources>

@@ -1,5 +1,6 @@
 package com.miswolf.app.storage
 
+import com.miswolf.app.diagnostics.DiagnosticRingLogger
 import com.miswolf.app.ui.navigation.SingMode
 import com.miswolf.domain.contracts.BaselineSource
 import com.miswolf.domain.contracts.DiagnosisSummaryDto
@@ -108,7 +109,8 @@ class TakeSummaryRepository(
         val summary = try {
             val root = json.parseToJsonElement(rawBytes.toString(Charsets.UTF_8)).jsonObject
             decodeSummary(root)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            DiagnosticRingLogger.shared.warn("TakeSummaryRepository", "Failed to parse ${summaryFile.name}: ${e.message}")
             return null
         }
 
@@ -233,7 +235,8 @@ class TakeSummaryRepository(
         val summary = try {
             val root = json.parseToJsonElement(rawBytes.toString(Charsets.UTF_8)).jsonObject
             decodeSummary(root)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            DiagnosticRingLogger.shared.warn("TakeSummaryRepository", "Failed to parse ${summaryFile.name}: ${e.message}")
             return null
         }
 
@@ -276,7 +279,8 @@ class TakeSummaryRepository(
             val root = json.parseToJsonElement(bytes.toString(Charsets.UTF_8)).jsonObject
             val rawTitle = optionalString(root, "title") ?: return null
             sanitizeSongTitle(rawTitle)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            DiagnosticRingLogger.shared.warn("TakeSummaryRepository", "Failed to parse meta.json for $songId: ${e.message}")
             null
         }
     }

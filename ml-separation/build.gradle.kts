@@ -8,5 +8,6 @@ kotlin {
 
 dependencies {
     implementation(project(":core-domain"))
+    implementation(libs.kotlinx.serialization.json)
     testImplementation(libs.junit)
 }

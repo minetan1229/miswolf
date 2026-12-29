@@ -18,7 +18,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -156,7 +160,7 @@ fun MiswolfBottomBar(
 }
 
 /**
- * Borderless edge-to-edge top app bar using `statusBarsPadding()` and breathing clearance
+ * Borderless edge-to-edge top app bar using `WindowInsets.safeDrawing` (Top) and breathing clearance
  * per DESIGN.md §1 / DD-6 §1.
  */
 @Composable
@@ -176,7 +180,7 @@ fun MiswolfTopAppBar(
         modifier = modifier
             .fillMaxWidth()
             .background(colors.canvas)
-            .statusBarsPadding()
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
             .padding(
                 top = spacing.topBreathingSub,
                 start = if (onBack != null) spacing.sm else spacing.screenMargin,

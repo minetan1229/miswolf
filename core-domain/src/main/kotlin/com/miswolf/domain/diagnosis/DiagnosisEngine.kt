@@ -68,23 +68,6 @@ class DiagnosisEngine(
             }
         }
 
-        // Enforce strict phrase-level mutual exclusion between VOC_STRAIN_HIGH and VOC_FALSETTO_PUSH
-        // when uncalibrated falsetto fallback (>= f0_p85) overlaps high register (>= f0_p75).
-        val strainRaw = rawByRule["VOC_STRAIN_HIGH"]
-        val falsettoRaw = rawByRule["VOC_FALSETTO_PUSH"]
-        if (strainRaw != null && falsettoRaw != null) {
-            val strainPhraseIndices = HashSet<Int>(strainRaw.size * 2)
-            for (f in strainRaw) {
-                if (f.phraseIndex >= 0) strainPhraseIndices.add(f.phraseIndex)
-            }
-            val filteredFalsetto = falsettoRaw.filter { it.phraseIndex < 0 || it.phraseIndex !in strainPhraseIndices }
-            if (filteredFalsetto.isEmpty()) {
-                rawByRule.remove("VOC_FALSETTO_PUSH")
-            } else if (filteredFalsetto.size != falsettoRaw.size) {
-                rawByRule["VOC_FALSETTO_PUSH"] = filteredFalsetto
-            }
-        }
-
         // Step 5 & 6: Symmetric repeat gate & song-wide promotion (PHRASE rules excluding EXPRESSION_ADVICE).
         val postGateFindings = ArrayList<RuleFinding>()
         for ((ruleId, ruleFindings) in rawByRule) {
@@ -146,6 +129,56 @@ class DiagnosisEngine(
                 }
             } else {
                 postGateFindings.addAll(ruleFindings)
+            }
+        }
+
+        // Post-gate deterministic mutual exclusion between VOC_STRAIN_HIGH and VOC_FALSETTO_PUSH:
+        // Executed AFTER the repeat gate so a non-recurring (single-phrase) VOC_STRAIN_HIGH match
+        // cannot strip phrases from a legitimately recurring VOC_FALSETTO_PUSH finding.
+        // Deterministic tie-breaker: when both survive the repeat gate on overlapping scope,
+        // VOC_STRAIN_HIGH takes precedence over VOC_FALSETTO_PUSH.
+        val survivingStrain = postGateFindings.filter { it.ruleId == "VOC_STRAIN_HIGH" }
+        if (survivingStrain.isNotEmpty() && postGateFindings.any { it.ruleId == "VOC_FALSETTO_PUSH" }) {
+            val strainSongWide = survivingStrain.any { it.isSongWide }
+            val strainPhraseIndices = HashSet<Int>(survivingStrain.size * 2)
+            for (s in survivingStrain) {
+                if (s.phraseIndex >= 0) strainPhraseIndices.add(s.phraseIndex)
+            }
+            val removedAny = postGateFindings.removeAll { f ->
+                if (f.ruleId != "VOC_FALSETTO_PUSH") {
+                    false
+                } else if (strainSongWide) {
+                    true
+                } else if (f.isSongWide) {
+                    // Phrase-level strain does not erase a song-wide falsetto push unless strain is also song-wide.
+                    false
+                } else if (f.phraseIndex >= 0 && f.phraseIndex in strainPhraseIndices) {
+                    true
+                } else {
+                    survivingStrain.any { s -> f.startMs < s.endMs && f.endMs > s.startMs }
+                }
+            }
+            if (removedAny) {
+                val remainingPhraseFalsetto = postGateFindings.filter {
+                    it.ruleId == "VOC_FALSETTO_PUSH" && !it.isSongWide
+                }
+                if (remainingPhraseFalsetto.isNotEmpty()) {
+                    val eligible = remainingPhraseFalsetto.first().eligiblePhrases
+                    val remCount = remainingPhraseFalsetto.size
+                    val remRatio = if (eligible > 0) remCount.toDouble() / eligible.toDouble() else 0.0
+                    if (remCount < 2 || remRatio < 0.40) {
+                        postGateFindings.removeAll { it.ruleId == "VOC_FALSETTO_PUSH" && !it.isSongWide }
+                    } else {
+                        for (idx in postGateFindings.indices) {
+                            val item = postGateFindings[idx]
+                            if (item.ruleId == "VOC_FALSETTO_PUSH" && !item.isSongWide && "phrase_count" in item.params) {
+                                val updated = LinkedHashMap(item.params)
+                                updated["phrase_count"] = ParamValue.IntVal(remCount.toLong())
+                                postGateFindings[idx] = item.copy(params = updated)
+                            }
+                        }
+                    }
+                }
             }
         }
 

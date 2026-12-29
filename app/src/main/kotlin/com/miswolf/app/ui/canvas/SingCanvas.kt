@@ -98,12 +98,27 @@ fun SingCanvas(
         }
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             var lastPollNs = 0L
+            var lastDrawnFrame = Long.MIN_VALUE
+            var lastDrawnSeq = Long.MIN_VALUE
+            var lastDrawnVer = Long.MIN_VALUE
             while (true) {
                 withFrameNanos { frameTimeNs ->
                     if (lastPollNs == 0L || (frameTimeNs - lastPollNs) >= minDeltaNs) {
                         lastPollNs = frameTimeNs
                         currentOnPollFrame()
-                        drawTick.longValue = frameTimeNs
+                        val dispFrame = frameState.latestDisplayFrame
+                        val dspSeq = frameState.lastDspFrameSeq
+                        val stateVer = frameState.stateVersion
+                        if (lastDrawnFrame == Long.MIN_VALUE ||
+                            dispFrame != lastDrawnFrame ||
+                            dspSeq != lastDrawnSeq ||
+                            stateVer != lastDrawnVer
+                        ) {
+                            lastDrawnFrame = dispFrame
+                            lastDrawnSeq = dspSeq
+                            lastDrawnVer = stateVer
+                            drawTick.longValue = frameTimeNs
+                        }
                     }
                 }
             }
