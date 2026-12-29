@@ -384,6 +384,8 @@ class SingViewModel(
     private val stoppingInProgress = AtomicBoolean(false)
     private val stopGeneration = AtomicLong(0L)
     @Volatile
+    private var nativeRecordingActive: Boolean = false
+    @Volatile
     private var activeRouteSnapshot: AudioRouteSnapshot? = null
     @Volatile
     private var audioFocusRequester: ((Boolean) -> Boolean)? = null
@@ -682,30 +684,50 @@ class SingViewModel(
             }
 
             SingUiEvent.ConfirmDiscardOnBack -> {
+                val alreadyStopping = !stoppingInProgress.compareAndSet(false, true)
+                val myGen = stopGeneration.incrementAndGet()
+                controlJob?.cancel()
+                controlJob = null
                 stopEventPolling()
                 val handle = engineHandle
-                val wasRecording = _uiState.value.isRecording
+                val wasRecording = _uiState.value.isRecording || nativeRecordingActive
+                nativeRecordingActive = false
                 activeUserPcmPath = null
                 activeCalibrationDto = null
                 audioFocusAbandoner?.invoke()
                 _uiState.update { it.copy(isRecording = false) }
-                if (wasRecording && handle != 0L) {
+                if (!alreadyStopping && wasRecording && handle != 0L) {
                     val scope = cleanupScope
                     if (scope != null) {
                         scope.launch(NonCancellable + controlDispatcher) {
-                            gateway.stopAndFinalize(handle, LongArray(4), FloatArray(6))
-                            releaseLeaseSynchronously()
-                            exclusivityCoordinator?.onAudioStopped()
+                            try {
+                                gateway.stopAndFinalize(handle, LongArray(4), FloatArray(6))
+                                releaseLeaseSynchronously()
+                                exclusivityCoordinator?.onAudioStopped()
+                            } finally {
+                                if (stopGeneration.get() == myGen) {
+                                    stoppingInProgress.set(false)
+                                }
+                            }
                         }
                     } else {
-                        gateway.stopAndFinalize(handle, LongArray(4), FloatArray(6))
-                        releaseLeaseSynchronously()
-                        exclusivityCoordinator?.let { coord ->
-                            viewModelScope.launch { coord.onAudioStopped() }
+                        try {
+                            gateway.stopAndFinalize(handle, LongArray(4), FloatArray(6))
+                            releaseLeaseSynchronously()
+                            exclusivityCoordinator?.let { coord ->
+                                viewModelScope.launch(NonCancellable) { coord.onAudioStopped() }
+                            }
+                        } finally {
+                            if (stopGeneration.get() == myGen) {
+                                stoppingInProgress.set(false)
+                            }
                         }
                     }
                 } else {
                     releaseLeaseSynchronously()
+                    if (!alreadyStopping && stopGeneration.get() == myGen) {
+                        stoppingInProgress.set(false)
+                    }
                     exclusivityCoordinator?.let { coord ->
                         (cleanupScope ?: viewModelScope).launch(NonCancellable) {
                             coord.onAudioStopped()
@@ -747,123 +769,144 @@ class SingViewModel(
         controlJob?.cancel()
         controlJob = viewModelScope.launch {
             val coord = exclusivityCoordinator
-            if (coord != null) {
-                val audioStart = coord.requestStartAudio()
-                if (audioStart is AudioStartResult.BusyPausing) {
-                    withContext(Dispatchers.Main.immediate) {
-                        audioFocusAbandoner?.invoke()
-                        releaseLeaseSynchronously()
-                        _effects.trySend(
-                            UiEffect.ShowSnackbar("音源分離を一時停止中です。完了後に再試行してください"),
+            var audioStarted = false
+            var recordingCommitted = false
+            try {
+                if (coord != null) {
+                    val audioStart = coord.requestStartAudio()
+                    if (audioStart is AudioStartResult.BusyPausing) {
+                        withContext(Dispatchers.Main.immediate) {
+                            audioFocusAbandoner?.invoke()
+                            releaseLeaseSynchronously()
+                            _effects.trySend(
+                                UiEffect.ShowSnackbar("音源分離を一時停止中です。完了後に再試行してください"),
+                            )
+                        }
+                        return@launch
+                    }
+                    audioStarted = true
+                }
+                val loadedProfile = if (routeSnapForLoad != null && calibrationStore != null) {
+                    withContext(Dispatchers.IO) {
+                        runCatching { calibrationStore.load(routeSnapForLoad.compositeRouteKey()) }.getOrNull()
+                    }
+                } else {
+                    null
+                }
+                withContext(controlDispatcher) {
+                    if (isCleared.get()) return@withContext
+                    if (engineHandle == 0L) {
+                        val created = gateway.create(SAMPLE_RATE_HZ)
+                        if (isCleared.get()) {
+                            if (created != 0L) gateway.destroy(created)
+                            return@withContext
+                        }
+                        engineHandle = created
+                    }
+                    activeCalibrationDto = loadedProfile?.toDto(SAMPLE_RATE_HZ)
+                    if (engineHandle != 0L && loadedProfile != null) {
+                        gateway.applyCalibration(
+                            handle = engineHandle,
+                            noiseFloorDbfs = loadedProfile.noiseFloorDbfs,
+                            latencyOffsetSamples = loadedProfile.latencyOffsetSamples(SAMPLE_RATE_HZ),
                         )
                     }
-                    return@launch
-                }
-            }
-            val loadedProfile = if (routeSnapForLoad != null && calibrationStore != null) {
-                withContext(Dispatchers.IO) {
-                    runCatching { calibrationStore.load(routeSnapForLoad.compositeRouteKey()) }.getOrNull()
-                }
-            } else {
-                null
-            }
-            withContext(controlDispatcher) {
-            if (isCleared.get()) return@withContext
-            if (engineHandle == 0L) {
-                val created = gateway.create(SAMPLE_RATE_HZ)
-                if (isCleared.get()) {
-                    if (created != 0L) gateway.destroy(created)
-                    return@withContext
-                }
-                engineHandle = created
-            }
-            activeCalibrationDto = loadedProfile?.toDto(SAMPLE_RATE_HZ)
-            if (engineHandle != 0L && loadedProfile != null) {
-                gateway.applyCalibration(
-                    handle = engineHandle,
-                    noiseFloorDbfs = loadedProfile.noiseFloorDbfs,
-                    latencyOffsetSamples = loadedProfile.latencyOffsetSamples(SAMPLE_RATE_HZ),
-                )
-            }
-            var resolvedUserPath: String? = null
-            val status = if (engineHandle != 0L) {
-                when (mode) {
-                    SingMode.SOLO -> {
-                        val userPcmPath = runCatching {
-                            val safeTakeId = MiswolfStorageLayout.requireSafeSegment(takeIdSnapshot, "takeId")
-                            val pcmFile = storageLayout?.soloTakeUserPcmFile(safeTakeId)
-                            pcmFile?.parentFile?.mkdirs()
-                            pcmFile?.path ?: "take_$safeTakeId.pcm"
-                        }.getOrNull()
-                        if (userPcmPath != null) {
-                            resolvedUserPath = userPcmPath
-                            gateway.startSolo(engineHandle, userPcmPath)
-                        } else {
-                            MwStatus.ERR_INVALID_ARG
-                        }
-                    }
-                    SingMode.KARAOKE -> {
-                        val resolvedPaths = runCatching {
-                            val safeSongId = MiswolfStorageLayout.requireSafeSegment(
-                                initialSongId.orEmpty(),
-                                "songId",
-                            )
-                            val safeTakeId = MiswolfStorageLayout.requireSafeSegment(takeIdSnapshot, "takeId")
-                            val layout = storageLayout
-                            if (layout != null) {
-                                val userFile = layout.takeUserPcmFile(safeSongId, safeTakeId)
-                                userFile.parentFile?.mkdirs()
-                                Triple(
-                                    layout.songInstFile(safeSongId).path,
-                                    layout.songRefVocalFile(safeSongId).path,
-                                    userFile.path,
-                                )
-                            } else {
-                                Triple(
-                                    "song_${safeSongId}_inst.pcm",
-                                    "song_${safeSongId}_vocal.pcm",
-                                    "take_$safeTakeId.pcm",
-                                )
+                    var resolvedUserPath: String? = null
+                    val status = if (engineHandle != 0L) {
+                        when (mode) {
+                            SingMode.SOLO -> {
+                                val userPcmPath = runCatching {
+                                    val safeTakeId = MiswolfStorageLayout.requireSafeSegment(takeIdSnapshot, "takeId")
+                                    val pcmFile = storageLayout?.soloTakeUserPcmFile(safeTakeId)
+                                    pcmFile?.parentFile?.mkdirs()
+                                    pcmFile?.path ?: "take_$safeTakeId.pcm"
+                                }.getOrNull()
+                                if (userPcmPath != null) {
+                                    resolvedUserPath = userPcmPath
+                                    gateway.startSolo(engineHandle, userPcmPath)
+                                } else {
+                                    MwStatus.ERR_INVALID_ARG
+                                }
                             }
-                        }.getOrNull()
-                        if (resolvedPaths != null) {
-                            resolvedUserPath = resolvedPaths.third
-                            gateway.startKaraoke(
-                                handle = engineHandle,
-                                instPcmPath = resolvedPaths.first,
-                                refVocalPcmPath = resolvedPaths.second,
-                                outUserPcmPath = resolvedPaths.third,
-                                startMediaFrame = startFrame,
-                            )
-                        } else {
-                            MwStatus.ERR_INVALID_ARG
+                            SingMode.KARAOKE -> {
+                                val resolvedPaths = runCatching {
+                                    val safeSongId = MiswolfStorageLayout.requireSafeSegment(
+                                        initialSongId.orEmpty(),
+                                        "songId",
+                                    )
+                                    val safeTakeId = MiswolfStorageLayout.requireSafeSegment(takeIdSnapshot, "takeId")
+                                    val layout = storageLayout
+                                    if (layout != null) {
+                                        val userFile = layout.takeUserPcmFile(safeSongId, safeTakeId)
+                                        userFile.parentFile?.mkdirs()
+                                        Triple(
+                                            layout.songInstFile(safeSongId).path,
+                                            layout.songRefVocalFile(safeSongId).path,
+                                            userFile.path,
+                                        )
+                                    } else {
+                                        Triple(
+                                            "song_${safeSongId}_inst.pcm",
+                                            "song_${safeSongId}_vocal.pcm",
+                                            "take_$safeTakeId.pcm",
+                                        )
+                                    }
+                                }.getOrNull()
+                                if (resolvedPaths != null) {
+                                    resolvedUserPath = resolvedPaths.third
+                                    gateway.startKaraoke(
+                                        handle = engineHandle,
+                                        instPcmPath = resolvedPaths.first,
+                                        refVocalPcmPath = resolvedPaths.second,
+                                        outUserPcmPath = resolvedPaths.third,
+                                        startMediaFrame = startFrame,
+                                    )
+                                } else {
+                                    MwStatus.ERR_INVALID_ARG
+                                }
+                            }
+                        }
+                    } else {
+                        MwStatus.ERR_AUDIO_OPEN_FAILED
+                    }
+
+                    if (status == MwStatus.OK) {
+                        nativeRecordingActive = true
+                    }
+
+                    withContext(Dispatchers.Main.immediate) {
+                        if (status != MwStatus.OK) {
+                            nativeRecordingActive = false
+                            activeUserPcmPath = null
+                            activeCalibrationDto = null
+                            emitEngineError(status)
+                            return@withContext
+                        }
+                        recordingCommitted = true
+                        activeUserPcmPath = resolvedUserPath
+                        currentMediaFrame = startFrame
+                        lastEmittedErrorCode = 0
+                        _uiState.update { it.copy(isRecording = true, audioError = null) }
+                        if (isUiStarted) {
+                            startEventPolling()
                         }
                     }
                 }
-            } else {
-                MwStatus.ERR_AUDIO_OPEN_FAILED
-            }
-
-            withContext(Dispatchers.Main.immediate) {
-                if (status != MwStatus.OK) {
-                    activeUserPcmPath = null
-                    activeCalibrationDto = null
-                    audioFocusAbandoner?.invoke()
-                    releaseLeaseSynchronously()
-                    exclusivityCoordinator?.let { coord ->
-                        (cleanupScope ?: viewModelScope).launch { coord.onAudioStopped() }
+            } finally {
+                if (!recordingCommitted) {
+                    withContext(NonCancellable + Dispatchers.Main.immediate) {
+                        nativeRecordingActive = false
+                        activeUserPcmPath = null
+                        activeCalibrationDto = null
+                        audioFocusAbandoner?.invoke()
+                        releaseLeaseSynchronously()
                     }
-                    emitEngineError(status)
-                    return@withContext
+                    if (audioStarted) {
+                        withContext(NonCancellable) {
+                            coord?.onAudioStopped()
+                        }
+                    }
                 }
-                activeUserPcmPath = resolvedUserPath
-                currentMediaFrame = startFrame
-                lastEmittedErrorCode = 0
-                _uiState.update { it.copy(isRecording = true, audioError = null) }
-                if (isUiStarted) {
-                    startEventPolling()
-                }
-            }
             }
         }
     }
@@ -892,6 +935,7 @@ class SingViewModel(
                 } else {
                     MwStatus.OK
                 }
+                nativeRecordingActive = false
                 if (status == MwStatus.OK && userPcmPathSnapshot != null) {
                     pendingTakeStore?.put(
                         PendingTakeCapture(
@@ -983,6 +1027,7 @@ class SingViewModel(
                 } else {
                     MwStatus.OK
                 }
+                nativeRecordingActive = false
                 if (status != MwStatus.OK) {
                     logger.warn(TAG, "stopRecordingOnBackgroundOrInterrupt stopAndFinalize failed: $status")
                 }
@@ -1120,9 +1165,12 @@ class SingViewModel(
         controlJob?.cancel()
         controlJob = null
         stopEventPolling()
+        audioFocusAbandoner?.invoke()
         val handleToDestroy = engineHandle
         engineHandle = 0L
-        val wasRecording = _uiState.value.isRecording
+        val wasRecording = _uiState.value.isRecording || nativeRecordingActive
+        nativeRecordingActive = false
+        val coord = exclusivityCoordinator
         if (handleToDestroy != 0L) {
             val scope = cleanupScope
             if (scope != null) {
@@ -1132,6 +1180,7 @@ class SingViewModel(
                     }
                     gateway.destroy(handleToDestroy)
                     releaseLeaseSynchronously()
+                    coord?.onAudioStopped()
                 }
             } else {
                 if (wasRecording) {
@@ -1139,12 +1188,13 @@ class SingViewModel(
                 }
                 gateway.destroy(handleToDestroy)
                 releaseLeaseSynchronously()
+                coord?.let { c -> viewModelScope.launch(NonCancellable) { c.onAudioStopped() } }
             }
         } else {
             releaseLeaseSynchronously()
-        }
-        exclusivityCoordinator?.let { coord ->
-            cleanupScope?.launch(NonCancellable) { coord.onAudioStopped() }
+            coord?.let { c ->
+                (cleanupScope ?: viewModelScope).launch(NonCancellable) { c.onAudioStopped() }
+            }
         }
         super.onCleared()
     }
