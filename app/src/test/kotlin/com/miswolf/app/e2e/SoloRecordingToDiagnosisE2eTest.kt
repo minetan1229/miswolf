@@ -50,7 +50,7 @@ class SoloRecordingToDiagnosisE2eTest {
         Dispatchers.resetMain()
     }
 
-    @Test
+    @Test(timeout = 10_000L)
     fun pollRealtimeFrameHonorsRcSemanticsAndPitchSlotMapping() = runTest(testDispatcher) {
         var pollReturnCode = 0
         val fakeGateway = createFakeGateway(
@@ -78,6 +78,8 @@ class SoloRecordingToDiagnosisE2eTest {
             controlDispatcher = testDispatcher,
         )
 
+        // Avoid spawning the infinite 75ms background event polling loop inside runTest's scheduler.
+        vm.setUiStarted(false)
         vm.onEvent(SingUiEvent.ToggleRecording)
         runCurrent()
         assertTrue(vm.uiState.value.isRecording)
