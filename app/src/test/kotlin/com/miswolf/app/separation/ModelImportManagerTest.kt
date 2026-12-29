@@ -166,4 +166,24 @@ class ModelImportManagerTest {
         assertTrue(result is ModelImportResult.Failure)
         assertEquals(SeparationStatus.ERR_FORMAT_CORRUPT, (result as ModelImportResult.Failure).statusCode)
     }
+
+    @Test
+    fun importModel_convertsSecurityExceptionFromOnnxStreamToFailure() {
+        val layout = MiswolfStorageLayout(tempFolder.root)
+        val onnxPayload = "payload".toByteArray(StandardCharsets.UTF_8)
+        val manager = ModelImportManager(
+            layout = layout,
+            storageProvider = AvailableStorageProvider { 2L * 1024L * 1024L * 1024L },
+        )
+
+        val result = manager.importModel(
+            manifestBytes = validManifestJson(sha256 = sha256Hex(onnxPayload)),
+            openOnnxStream = { throw SecurityException("SAF permission revoked") },
+            estimatedOnnxBytes = onnxPayload.size.toLong(),
+        )
+
+        assertTrue(result is ModelImportResult.Failure)
+        assertEquals(SeparationStatus.ERR_IO_FAILED, (result as ModelImportResult.Failure).statusCode)
+        assertTrue(manager.listInstalledModels().isEmpty())
+    }
 }

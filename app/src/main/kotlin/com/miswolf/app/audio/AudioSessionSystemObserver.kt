@@ -50,6 +50,7 @@ class AudioSessionSystemObserver(
         appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private val mainHandler = Handler(Looper.getMainLooper())
     private val registered = AtomicBoolean(false)
+    private val lastOwnedRequest = AtomicReference<AudioFocusRequest?>(null)
     private val noisyRegistered = AtomicBoolean(false)
     private val deviceCallbackRegistered = AtomicBoolean(false)
     private var lastRouteSnapshot: AudioRouteSnapshot? = null
@@ -168,7 +169,8 @@ class AudioSessionSystemObserver(
             return false
         }
         val prev = focusRequest.getAndSet(req)
-        if (prev != null && prev != req) {
+        val prevOwned = lastOwnedRequest.getAndSet(req)
+        if (prev != null && prev !== prevOwned) {
             runCatching { manager.abandonAudioFocusRequest(prev) }
         }
         return true
@@ -176,6 +178,7 @@ class AudioSessionSystemObserver(
 
     fun abandonAudioFocus() {
         val manager = audioManager ?: return
+        lastOwnedRequest.set(null)
         val req = focusRequest.getAndSet(null) ?: return
         runCatching { manager.abandonAudioFocusRequest(req) }
     }

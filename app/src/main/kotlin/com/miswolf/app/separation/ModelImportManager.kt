@@ -297,6 +297,19 @@ class ModelImportManager(
                 userMessage = "モデルファイルの読み込みまたは保存に失敗しました。",
                 detail = e.message ?: "I/O error during model import",
             )
+        } catch (e: SecurityException) {
+            return ModelImportResult.Failure(
+                statusCode = SeparationStatus.ERR_IO_FAILED,
+                userMessage = "モデルファイルへのアクセス権限が無効です。ファイルを再選択してください。",
+                detail = e.message ?: "Security error during model import",
+            )
+        } catch (e: RuntimeException) {
+            if (e is java.util.concurrent.CancellationException) throw e
+            return ModelImportResult.Failure(
+                statusCode = SeparationStatus.ERR_IO_FAILED,
+                userMessage = "モデルファイルの読み込みまたは保存に失敗しました。",
+                detail = e.message ?: "Unexpected error during model import",
+            )
         } finally {
             if (!promoted && stagedOnnx.exists()) {
                 stagedOnnx.delete()
