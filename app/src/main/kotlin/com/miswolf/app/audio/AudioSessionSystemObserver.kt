@@ -43,6 +43,7 @@ class AudioSessionSystemObserver(
     private val onBecomingNoisy: () -> Unit,
     private val onRouteChanged: (AudioRouteSnapshot) -> Unit,
     private val logger: DiagnosticRingLogger = DiagnosticRingLogger.shared,
+    private val focusRequest: AtomicReference<AudioFocusRequest?> = AtomicReference(null),
 ) {
     private val appContext: Context = context.applicationContext
     private val audioManager: AudioManager? =
@@ -51,7 +52,6 @@ class AudioSessionSystemObserver(
     private val registered = AtomicBoolean(false)
     private val noisyRegistered = AtomicBoolean(false)
     private val deviceCallbackRegistered = AtomicBoolean(false)
-    private val focusRequest = AtomicReference<AudioFocusRequest?>(null)
     private var lastRouteSnapshot: AudioRouteSnapshot? = null
 
     private val routeDebounceRunnable = Runnable {
@@ -129,11 +129,11 @@ class AudioSessionSystemObserver(
     }
 
     fun stopObserving(abandonFocus: Boolean = true) {
-        if (!registered.compareAndSet(true, false)) return
-        mainHandler.removeCallbacks(routeDebounceRunnable)
         if (abandonFocus) {
             abandonAudioFocus()
         }
+        if (!registered.compareAndSet(true, false)) return
+        mainHandler.removeCallbacks(routeDebounceRunnable)
         if (noisyRegistered.compareAndSet(true, false)) {
             runCatching { appContext.unregisterReceiver(noisyReceiver) }
         }

@@ -12,7 +12,7 @@ class MwStatusParityTest {
             File("../cpp/dsp_core/include/miswolf/contracts_v2.h"),
             File("cpp/dsp_core/include/miswolf/contracts_v2.h"),
         )
-        return candidates.first { it.isFile }
+        return candidates.firstOrNull { it.isFile } ?: error("contracts_v2.h not found from cwd=${File(".").absolutePath}; tried=${candidates.map { it.path }}")
     }
 
     @Test
@@ -55,6 +55,10 @@ class MwStatusParityTest {
         assertEquals(21, cppEntries.size)
         assertEquals(cppEntries, kotlinEntries)
         assertEquals(20, MwStatus.allErrorCodes().size)
+        assertEquals(
+            kotlinEntries.values.filter { it < 0 }.toSet(),
+            MwStatus.allErrorCodes().toSet(),
+        )
         assertEquals(20, MwStatus.allErrorCodes().toSet().size)
         assertTrue(MwStatus.allErrorCodes().all { it < 0 })
     }

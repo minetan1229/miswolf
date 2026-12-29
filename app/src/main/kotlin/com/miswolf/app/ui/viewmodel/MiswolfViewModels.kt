@@ -3,6 +3,7 @@ package com.miswolf.app.ui.viewmodel
 import android.app.ActivityManager
 import android.content.ComponentName
 import android.content.Context
+import android.media.AudioFocusRequest
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
@@ -357,6 +358,7 @@ class SingViewModel(
     private var lastLyricLine: String? = null
     @Volatile
     private var activeCalibrationDto: CalibrationProfileDto? = null
+    internal val sharedAudioFocusRequest = AtomicReference<AudioFocusRequest?>(null)
 
     private val route: SingRoute? = runCatching { savedStateHandle.toRoute<SingRoute>() }.getOrNull()
     private val initialMode: SingMode = route?.mode ?: readSavedMode()
@@ -1834,21 +1836,28 @@ class CalibrationViewModel(
 
     private val _effects = Channel<UiEffect>(Channel.BUFFERED)
     val effects: Flow<UiEffect> = _effects.receiveAsFlow()
+    private val userModified = AtomicBoolean(false)
+    private var restoreJob: Job? = null
 
     init {
         val store = calibrationStore
         if (store != null) {
-            viewModelScope.launch(Dispatchers.IO) {
+            restoreJob = viewModelScope.launch(Dispatchers.IO) {
                 val snap = routeSnapshotProvider() ?: return@launch
                 val saved = runCatching { store.load(snap.compositeRouteKey()) }.getOrNull() ?: return@launch
+                if (userModified.get()) return@launch
                 _uiState.update { current ->
-                    current.copy(
-                        noiseFloorDbfs = saved.noiseFloorDbfs,
-                        floorClampRatio = saved.floorClampRatio,
-                        latencyOffsetSamples = saved.latencyOffsetSamples(SAMPLE_RATE_HZ),
-                        chestBaseline = saved.chestBaseline,
-                        falsettoBaseline = saved.falsettoBaseline,
-                    )
+                    if (userModified.get()) {
+                        current
+                    } else {
+                        current.copy(
+                            noiseFloorDbfs = saved.noiseFloorDbfs,
+                            floorClampRatio = saved.floorClampRatio,
+                            latencyOffsetSamples = saved.latencyOffsetSamples(SAMPLE_RATE_HZ),
+                            chestBaseline = saved.chestBaseline,
+                            falsettoBaseline = saved.falsettoBaseline,
+                        )
+                    }
                 }
             }
         }
@@ -1912,6 +1921,8 @@ class CalibrationViewModel(
             }
 
             is CalibrationUiEvent.UpdateManualLatency -> {
+                userModified.set(true)
+                restoreJob?.cancel()
                 val clamped = event.offsetSamples.coerceIn(MIN_LATENCY_OFFSET_SAMPLES, MAX_LATENCY_OFFSET_SAMPLES)
                 _uiState.update { it.copy(latencyOffsetSamples = clamped) }
             }
@@ -1932,13 +1943,17 @@ class CalibrationViewModel(
     }
 
     private fun parseVoiceBaseline(phase: CalibrationPhase): VoiceBaselineDto? {
+        if (metricsBuffer.size < 11) return null
+        // DD-1 §4.3 / CalibrationMetrics::to_array exact layout:
+        // [3]=f0_median_midi, [4]=hnr_median_db, [5]=cpp_median_db, [6]=h1_h2_median_db,
+        // [7]=rms_median_dbfs, [8]=f0_p10_midi, [9]=f0_p90_midi, [10]=voiced_duration_ms
         val f0Med = metricsBuffer[3]
-        val f0P10 = metricsBuffer[4]
-        val f0P90 = metricsBuffer[5]
-        val hnr = metricsBuffer[6]
-        val cpp = metricsBuffer[7]
-        val h1h2 = metricsBuffer[8]
-        val rms = metricsBuffer[9]
+        val hnr = metricsBuffer[4]
+        val cpp = metricsBuffer[5]
+        val h1h2 = metricsBuffer[6]
+        val rms = metricsBuffer[7]
+        val f0P10 = metricsBuffer[8]
+        val f0P90 = metricsBuffer[9]
         val voicedMsF = metricsBuffer[10]
         val allFinite = f0Med.isFinite() && f0P10.isFinite() && f0P90.isFinite() &&
             hnr.isFinite() && cpp.isFinite() && rms.isFinite() && voicedMsF.isFinite()
@@ -1957,6 +1972,8 @@ class CalibrationViewModel(
     }
 
     private fun runPhase(phase: CalibrationPhase) {
+        userModified.set(true)
+        restoreJob?.cancel()
         calibrationJob?.cancel()
         _uiState.update {
             it.copy(

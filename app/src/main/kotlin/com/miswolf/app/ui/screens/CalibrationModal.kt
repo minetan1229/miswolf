@@ -257,7 +257,6 @@ fun CalibrationModal(
                     Triple("+1ms", 1L * SAMPLES_PER_MS, "遅延補正を1ミリ秒増やす"),
                     Triple("+5ms", 5L * SAMPLES_PER_MS, "遅延補正を5ミリ秒増やす"),
                 )
-                val heights = MiswolfTokens.heights
                 val radius = MiswolfTokens.radius
                 val stroke = MiswolfTokens.stroke
                 stepButtons.forEach { (label, deltaSamples, a11yDesc) ->

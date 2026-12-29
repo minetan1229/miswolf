@@ -304,6 +304,7 @@ fun MiswolfNavHost(
                     onRouteChanged = { snap ->
                         singViewModel.onAudioRouteChanged(snap)
                     },
+                    focusRequest = singViewModel.sharedAudioFocusRequest,
                 )
             }
 

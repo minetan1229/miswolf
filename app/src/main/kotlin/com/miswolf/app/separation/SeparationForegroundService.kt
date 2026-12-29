@@ -237,6 +237,10 @@ class SeparationForegroundService : Service() {
             _jobEvents.tryEmit(SeparationJobEvent.Info("端末温度が下がるまで再開できません"))
             return
         }
+        val canPromote = synchronized(jobLock) {
+            activeJob?.isActive != true && resumableJob != null
+        }
+        if (!canPromote) return
         val promoted = try {
             ContextCompat.startForegroundService(this, createStartIntent(this))
             true
@@ -268,8 +272,10 @@ class SeparationForegroundService : Service() {
     fun cancelActiveJob() {
         val jobToCancel: Job?
         val saved: ResumableSeparationJob?
+        val cancelGen: Long
         synchronized(jobLock) {
             jobGeneration += 1L
+            cancelGen = jobGeneration
             activeSessionScope?.markPaused(PauseReason.USER_PAUSE)
             activeSessionScope = null
             saved = resumableJob
@@ -288,8 +294,11 @@ class SeparationForegroundService : Service() {
                 runCatching { container.storageLayout.jobStagingDir(saved.jobKey).deleteRecursively() }
             }
         }
-        releaseWakeLock()
-        finishService()
+        val stillCancelled = synchronized(jobLock) { jobGeneration == cancelGen }
+        if (stillCancelled) {
+            releaseWakeLock()
+            finishService()
+        }
     }
 
     private fun launchSeparationInternalLocked(
@@ -590,8 +599,15 @@ class SeparationForegroundService : Service() {
      * MUST remain non-blocking (< 500ms) with zero fsync or chunk-completion waiting per DD-5 §4.
      */
     override fun onTimeout(startId: Int, fgsType: Int) {
+        val scopeToPause = synchronized(jobLock) {
+            jobGeneration += 1L
+            val scope = activeSessionScope
+            activeSessionScope = null
+            activeJob = null
+            scope
+        }
         try {
-            activeSessionScope?.markPaused(PauseReason.TIMEOUT)
+            scopeToPause?.markPaused(PauseReason.TIMEOUT)
             val currentBanner = _bannerState.value
             if (currentBanner != null) {
                 _bannerState.value = currentBanner.copy(isPaused = true)

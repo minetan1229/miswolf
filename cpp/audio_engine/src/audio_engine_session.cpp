@@ -1004,7 +1004,7 @@ MwStatus AudioEngineSession::run_calibration_phase_on_control(int32_t phase, flo
     std::vector<float> analysis_48k;
     const float* analysis_ptr = captured.data();
     size_t analysis_len = captured.size();
-    if (actual_in_sr != kDefaultAudioSampleRateHz) {
+    if (actual_in_sr != kDefaultAudioSampleRateHz && !captured.empty()) {
         analysis_48k.resize(target_samples);
         const double ratio = static_cast<double>(actual_in_sr) / static_cast<double>(kDefaultAudioSampleRateHz);
         const size_t max_idx = captured.size() - 1u;
@@ -1400,12 +1400,10 @@ MwStatus AudioEngineSession::handle_command(const Command& cmd) {
             pending_drop_valid_ = false;
             current_hop_discontinuity_ = false;
             start_media_frame_ = is_karaoke ? cmd.i64_a : 0;
-            preroll_skip_remaining_ = (is_karaoke && latency_offset_samples_ > 0)
-                                          ? latency_offset_samples_
-                                          : 0;
-            preroll_pad_remaining_ = (is_karaoke && latency_offset_samples_ < 0)
-                                         ? (-latency_offset_samples_)
-                                         : 0;
+            const int64_t clamped_lat =
+                std::clamp<int64_t>(latency_offset_samples_, kLatencyOffsetMin, kLatencyOffsetMax);
+            preroll_skip_remaining_ = (is_karaoke && clamped_lat > 0) ? clamped_lat : 0;
+            preroll_pad_remaining_ = (is_karaoke && clamped_lat < 0) ? (-clamped_lat) : 0;
 
             {
                 std::lock_guard<std::mutex> lock(pending_mu_);
@@ -1883,6 +1881,16 @@ void AudioEngineSession::process_48k_samples(const float* samples, size_t count,
         while (preroll_pad_remaining_ > 0) {
             const size_t batch = static_cast<size_t>(
                 std::min<int64_t>(preroll_pad_remaining_, static_cast<int64_t>(zeros.size())));
+            if (record_to_disk_.load(std::memory_order_acquire)) {
+                int wait_spins = 0;
+                while (user_pcm_spsc_.available_write() < batch &&
+                       !io_stop_.load(std::memory_order_acquire) &&
+                       !worker_stop_.load(std::memory_order_acquire) &&
+                       wait_spins < 50) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    ++wait_spins;
+                }
+            }
             emit_48k_samples(zeros.data(), batch, false);
             preroll_pad_remaining_ -= static_cast<int64_t>(batch);
         }
