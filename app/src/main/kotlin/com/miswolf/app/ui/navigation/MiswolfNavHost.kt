@@ -43,7 +43,6 @@ import com.miswolf.app.ui.screens.KaraokeScreen
 import com.miswolf.app.ui.screens.SettingsSheet
 import com.miswolf.app.ui.screens.SingScreen
 import com.miswolf.app.ui.state.DiagnosisUiEvent
-import com.miswolf.app.ui.state.DiagnosisUiState
 import com.miswolf.app.ui.state.HomeUiEvent
 import com.miswolf.app.ui.state.KaraokeUiEvent
 import com.miswolf.app.ui.state.SeparationBannerState
@@ -470,8 +469,7 @@ fun MiswolfNavHost(
                 val stopObserver = LifecycleEventObserver { _, event ->
                     if (event == Lifecycle.Event.ON_STOP) {
                         val isConfigChange = context.findActivity()?.isChangingConfigurations == true
-                        val ready = diagnosisViewModel.uiState.value as? DiagnosisUiState.Ready
-                        if (!isConfigChange && ready?.isPlaying == true) {
+                        if (!isConfigChange) {
                             diagnosisViewModel.stopPlaybackOnInterrupt("バックグラウンド移行のため再生を停止しました")
                         }
                     }
