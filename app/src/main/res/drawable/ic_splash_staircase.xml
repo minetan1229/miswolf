@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="288dp"
+    android:height="288dp"
+    android:viewportWidth="288"
+    android:viewportHeight="288">
+    <!-- Three ascending pitch-staircase bars centered inside the Android 12+ 160dp circular safe zone. -->
+    <path
+        android:fillColor="#2B3E52"
+        android:pathData="M95,147h24a6,6 0 0,1 0,12h-24a6,6 0 0,1 0,-12z"
+        android:strokeWidth="2"
+        android:strokeColor="#1C2B33" />
+    <path
+        android:fillColor="#2B3E52"
+        android:pathData="M132,138h24a6,6 0 0,1 0,12h-24a6,6 0 0,1 0,-12z"
+        android:strokeWidth="2"
+        android:strokeColor="#1C2B33" />
+    <path
+        android:fillColor="#2B3E52"
+        android:pathData="M169,129h24a6,6 0 0,1 0,12h-24a6,6 0 0,1 0,-12z"
+        android:strokeWidth="2"
+        android:strokeColor="#1C2B33" />
+</vector>

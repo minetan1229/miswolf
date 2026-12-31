@@ -22,6 +22,7 @@ import com.miswolf.app.storage.JsonFileLruIndexStore
 import com.miswolf.app.storage.MiswolfStorageLayout
 import com.miswolf.app.storage.StorageLruManager
 import com.miswolf.app.storage.TakeSummaryRepository
+import com.miswolf.app.ui.components.StartupAnimationGate
 import com.miswolf.app.ui.state.ActiveTakeLeaseRegistry
 import java.io.File
 import java.util.concurrent.Executors
@@ -40,6 +41,10 @@ import kotlinx.coroutines.launch
 class MiswolfAppContainer(
     val appContext: Context,
 ) {
+    private val startupAnimationGate = StartupAnimationGate()
+
+    fun tryConsumeStartupAnimation(): Boolean = startupAnimationGate.tryConsume()
+
     val storageLayout: MiswolfStorageLayout = MiswolfStorageLayout(appContext.filesDir)
     val leaseManager: ActiveTakeLeaseManager = ActiveTakeLeaseManager(storageLayout)
     val leaseRegistry: ActiveTakeLeaseRegistry = ActiveTakeLeaseRegistry(leaseManager)

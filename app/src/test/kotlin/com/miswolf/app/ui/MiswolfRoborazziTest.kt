@@ -10,6 +10,7 @@ import androidx.compose.ui.unit.Density
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.miswolf.app.ui.canvas.SingCanvasFrameState
 import com.miswolf.app.ui.components.SeparationMiniBar
+import com.miswolf.app.ui.components.StartupPitchStaircaseContent
 import com.miswolf.app.ui.navigation.SingMode
 import com.miswolf.app.ui.screens.CalibrationModal
 import com.miswolf.app.ui.screens.DiagnosisScreen
@@ -259,6 +260,20 @@ class MiswolfRoborazziTest {
         val state = sampleHomeState()
         captureAtFontScale("roborazzi/home_360dp_1.3x.png", fontScale = 1.3f) {
             HomeScreen(state = state, onEvent = {})
+        }
+    }
+
+    @Test
+    fun startupPitchStaircase_360dp_fontScale1_0() {
+        captureAtFontScale("roborazzi/startup_pitch_staircase_360dp_1.0x.png", fontScale = 1.0f) {
+            StartupPitchStaircaseContent(progressProvider = { 0.42f })
+        }
+    }
+
+    @Test
+    fun startupPitchStaircase_360dp_fontScale1_3() {
+        captureAtFontScale("roborazzi/startup_pitch_staircase_360dp_1.3x.png", fontScale = 1.3f) {
+            StartupPitchStaircaseContent(progressProvider = { 0.42f })
         }
     }
 
