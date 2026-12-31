@@ -65,7 +65,9 @@ import com.miswolf.app.storage.StorageLruManager
 import com.miswolf.app.storage.TakeSummaryRepository
 import com.miswolf.app.ui.canvas.SingCanvasFrameState
 import com.miswolf.app.ui.components.DiagnosisWaveformHolder
+import androidx.compose.ui.graphics.toArgb
 import com.miswolf.app.ui.components.generateWaveformImageBitmap
+import com.miswolf.app.ui.theme.MiswolfColors
 import com.miswolf.app.ui.navigation.AbLoopClamp
 import com.miswolf.app.ui.navigation.DiagnosisRoute
 import com.miswolf.app.ui.navigation.SingMode
@@ -577,7 +579,7 @@ class SingViewModel(
             dspFrameSeq = dspFrameSeq,
             smoothedF0Midi = smoothedF0Midi,
             voiced = voiced,
-            latencyOffsetSamples = 0L,
+            latencyOffsetSamples = activeCalibrationDto?.latencyOffsetSamples ?: 0L,
             guideMidi = guideMidi,
             tuningOffsetCent = tuningOffsetCent,
             octaveShift = currentState.octaveShift,
@@ -1033,6 +1035,7 @@ class SingViewModel(
         val store = calibrationStore ?: return
         viewModelScope.launch(Dispatchers.IO) {
             val profile = runCatching { store.load(snapshot.compositeRouteKey()) }.getOrNull()
+            activeCalibrationDto = profile?.toDto(SAMPLE_RATE_HZ)
             if (profile != null) {
                 withContext(controlDispatcher) {
                     val handle = engineHandle
@@ -1062,7 +1065,12 @@ class SingViewModel(
                         rc == 1 -> {
                             val ev = pollEventBuffer[0]
                             pollEventBuffer[0] = 0
-                            if (ev != 0 && ev != lastEmittedErrorCode) {
+                            if (ev == MwStatus.OK) {
+                                if (_uiState.value.isRecording) {
+                                    stopRecordingAndNavigate()
+                                }
+                                break
+                            } else if (ev != lastEmittedErrorCode) {
                                 lastEmittedErrorCode = ev
                                 emitEngineError(ev)
                             }
@@ -1237,6 +1245,7 @@ class DiagnosisViewModel(
     private var analysisJob: Job? = null
     private var loadPersistedSummaryJob: Job? = null
     private var totalDurationMs: Long = DEFAULT_TOTAL_DURATION_MS
+    private var takeStartMediaFrame: Long = 0L
     private var isAbLoopPlaying: Boolean = false
     private var lastEmittedErrorCode: Int = 0
     private var isUiStarted: Boolean = true
@@ -1259,11 +1268,11 @@ class DiagnosisViewModel(
                     }.getOrNull()
                 }
                 if (record != null) {
+                    val savedDurationMs = resolveSavedTakeDurationMs(record.summary)
                     withContext(Dispatchers.Main.immediate) {
                         applyLoadedSummary(
                             summary = record.summary,
-                            totalDurationMs = record.summary.soloMetrics.voicedDurationMs.takeIf { it > 0L }
-                                ?: DEFAULT_TOTAL_DURATION_MS,
+                            totalDurationMs = savedDurationMs,
                             hasUserPcm = record.hasPcmAudio,
                             hasSongAudio = record.hasSongAudio,
                         )
@@ -1272,35 +1281,59 @@ class DiagnosisViewModel(
                 }
 
                 val useCase = takeAnalysisUseCase ?: return@launch
-                val outcome = withContext(controlDispatcher) {
+                val readyHandle = withContext(controlDispatcher) {
                     if (isCleared.get()) {
-                        return@withContext TakeAnalysisOutcome.Failure(
-                            statusCode = MwStatus.ERR_CANCELLED,
-                            message = "Analysis cancelled",
-                        )
+                        return@withContext 0L
                     }
                     if (engineHandle == 0L) {
                         val created = gateway.create(SAMPLE_RATE_HZ)
                         if (isCleared.get()) {
                             if (created != 0L) gateway.destroy(created)
-                            return@withContext TakeAnalysisOutcome.Failure(
-                                statusCode = MwStatus.ERR_CANCELLED,
-                                message = "Analysis cancelled",
-                            )
+                            return@withContext 0L
                         }
                         engineHandle = created
                     }
-                    useCase.analyzePendingTake(
-                        takeId = takeId,
-                        mode = mode,
-                        songId = songId,
-                        engineHandle = engineHandle,
-                    )
+                    engineHandle
+                }
+                if (isCleared.get()) return@launch
+                val outcome = withContext(Dispatchers.IO) {
+                    if (readyHandle == 0L) {
+                        TakeAnalysisOutcome.Failure(
+                            statusCode = MwStatus.ERR_AUDIO_OPEN_FAILED,
+                            message = "オーディオエンジンの初期化に失敗しました。",
+                        )
+                    } else {
+                        useCase.analyzePendingTake(
+                            takeId = takeId,
+                            mode = mode,
+                            songId = songId,
+                            engineHandle = readyHandle,
+                        )
+                    }
+                }
+                val renderedWaveform = if (outcome is TakeAnalysisOutcome.Success && outcome.result.waveformPeaks.isNotEmpty()) {
+                    withContext(Dispatchers.Default) {
+                        runCatching {
+                            val palette = MiswolfColors()
+                            generateWaveformImageBitmap(
+                                peaks = outcome.result.waveformPeaks,
+                                width = 1024,
+                                height = 128,
+                                barColorArgb = palette.brand.toArgb(),
+                                bgColorArgb = palette.surface.toArgb(),
+                            )
+                        }.getOrNull()
+                    }
+                } else {
+                    null
                 }
                 withContext(Dispatchers.Main.immediate) {
                     if (_uiState.value !is DiagnosisUiState.LoadingSkeleton) return@withContext
                     when (outcome) {
                         is TakeAnalysisOutcome.Success -> {
+                            if (renderedWaveform != null) {
+                                waveformHolder.waveformBitmap.value = renderedWaveform
+                            }
                             applyLoadedSummary(
                                 summary = outcome.result.summary,
                                 totalDurationMs = outcome.totalDurationMs,
@@ -1309,13 +1342,40 @@ class DiagnosisViewModel(
                             )
                         }
                         is TakeAnalysisOutcome.Failure -> {
+                            val hint = outcome.message.ifBlank { resolver.recoveryHintForStatus(outcome.statusCode) }
                             emitError(outcome.statusCode)
-                            _effects.trySend(UiEffect.NavigateBack)
+                            _uiState.value = DiagnosisUiState.Error(
+                                statusCode = outcome.statusCode,
+                                actionHint = hint,
+                                canRetry = true,
+                            )
                         }
                     }
                 }
             }
         }
+    }
+
+    private fun resolveSavedTakeDurationMs(summary: DiagnosisSummaryDto): Long {
+        val layout = storageLayout
+        if (layout != null) {
+            val pcmDurationMs = runCatching {
+                val safeTakeId = MiswolfStorageLayout.requireSafeSegment(takeId, "takeId")
+                val pcmFile = if (mode == SingMode.KARAOKE && !songId.isNullOrBlank()) {
+                    val safeSongId = MiswolfStorageLayout.requireSafeSegment(songId, "songId")
+                    layout.takeUserPcmFile(safeSongId, safeTakeId)
+                } else {
+                    layout.soloTakeUserPcmFile(safeTakeId)
+                }
+                val bytes = if (pcmFile.isFile) pcmFile.length() else 0L
+                val samples = bytes / 2L
+                if (samples > 0L) (samples / FRAMES_PER_MS).coerceAtLeast(1L) else null
+            }.getOrNull()
+            if (pcmDurationMs != null) {
+                return pcmDurationMs
+            }
+        }
+        return summary.soloMetrics.voicedDurationMs.takeIf { it > 0L } ?: DEFAULT_TOTAL_DURATION_MS
     }
 
     private fun applyLoadedSummary(
@@ -1363,6 +1423,7 @@ class DiagnosisViewModel(
         hasSongAudio: Boolean = summary.songId != null,
     ) {
         this.totalDurationMs = totalDurationMs.coerceAtLeast(1L)
+        this.takeStartMediaFrame = summary.takeStartMediaFrame.coerceAtLeast(0L)
         waveformHolder.totalDurationMs.longValue = this.totalDurationMs
         val defaultTab = if (mode == SingMode.SOLO) DiagnosisTab.SCORE else DiagnosisTab.COMPARE
         val savedTab = savedStateHandle.get<String>(KEY_SELECTED_TAB)
@@ -1468,10 +1529,12 @@ class DiagnosisViewModel(
                         return
                     }
                     lastEmittedErrorCode = 0
+                    val playheadMs = waveformHolder.playheadMs.longValue.coerceIn(0L, totalDurationMs)
+                    val startFrame = takeStartMediaFrame + playheadMs * FRAMES_PER_MS
                     val mixPreset = ready.mixPreset
                     val lrSplit = ready.lrSplit
                     viewModelScope.launch(controlDispatcher) {
-                        val started = startComparePlaybackOnControlLane(0L, mixPreset, lrSplit)
+                        val started = startComparePlaybackOnControlLane(startFrame, mixPreset, lrSplit)
                         withContext(Dispatchers.Main.immediate) {
                             if (started) {
                                 if (isUiStarted) {
@@ -1490,7 +1553,9 @@ class DiagnosisViewModel(
             }
 
             is DiagnosisUiEvent.SeekTo -> {
-                val frame = event.ms.coerceAtLeast(0L) * FRAMES_PER_MS
+                val clampedMs = event.ms.coerceIn(0L, totalDurationMs)
+                waveformHolder.playheadMs.longValue = clampedMs
+                val frame = takeStartMediaFrame + clampedMs * FRAMES_PER_MS
                 viewModelScope.launch(controlDispatcher) {
                     val handle = engineHandle
                     if (handle != 0L) {
@@ -1546,7 +1611,7 @@ class DiagnosisViewModel(
                         isSongWide = finding.isSongWide,
                         totalDurationMs = totalDurationMs,
                     )
-                    val startFrame = (loopRange?.first ?: 0L) * FRAMES_PER_MS
+                    val startFrame = takeStartMediaFrame + (loopRange?.first ?: 0L) * FRAMES_PER_MS
                     lastEmittedErrorCode = 0
                     val mixPreset = ready.mixPreset
                     val lrSplit = ready.lrSplit
@@ -1706,6 +1771,7 @@ class DiagnosisViewModel(
             refVocalPcmPath = resolvedPaths.second,
             userPcmPath = resolvedPaths.third,
             startMediaFrame = startFrame,
+            userFrameOffset = takeStartMediaFrame,
         )
         if (status != MwStatus.OK) {
             withContext(Dispatchers.Main.immediate) { emitError(status) }
@@ -1756,7 +1822,12 @@ class DiagnosisViewModel(
                         rc == 1 -> {
                             val ev = pollEventBuffer[0]
                             pollEventBuffer[0] = 0
-                            if (ev != 0 && ev != lastEmittedErrorCode) {
+                            if (ev == MwStatus.OK) {
+                                isAbLoopPlaying = false
+                                waveformHolder.loopRangeMs.value = null
+                                updateReady { it.copy(isPlaying = false) }
+                                break
+                            } else if (ev != lastEmittedErrorCode) {
                                 lastEmittedErrorCode = ev
                                 emitError(ev)
                             }
@@ -2165,7 +2236,7 @@ class CalibrationViewModel(
                 return@launch
             }
             val store = calibrationStore
-            if (store != null) {
+            val savedOk = if (store != null) {
                 withContext(Dispatchers.IO) {
                     val snap = routeSnapshotProvider()
                     val inputType = snap?.inputDeviceType ?: 0
@@ -2185,8 +2256,16 @@ class CalibrationViewModel(
                     )
                     runCatching { store.save(profile) }.onFailure { err ->
                         logger.warn(TAG, "Failed to persist calibration profile: ${err.message}")
-                    }
+                    }.isSuccess
                 }
+            } else {
+                true
+            }
+            if (!savedOk) {
+                _effects.trySend(
+                    UiEffect.ShowSnackbar("キャリブレーション結果の保存に失敗しました。ストレージ容量を確認して再度お試しください。"),
+                )
+                return@launch
             }
             _effects.trySend(UiEffect.NavigateBack)
         }

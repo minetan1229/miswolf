@@ -124,6 +124,7 @@ private fun MiswolfRootApp() {
                                     handler(action)
                                 } else {
                                     val isThermalBlocked = activeBanner.isThermalWaiting ||
+                                        activeBanner.thermalLevel == ThermalLevel.MODERATE ||
                                         activeBanner.thermalLevel == ThermalLevel.SEVERE
                                     if (action == SeparationMiniBarAction.RESUME && isThermalBlocked) {
                                         scope.launch {

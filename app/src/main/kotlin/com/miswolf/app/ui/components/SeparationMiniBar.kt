@@ -52,7 +52,7 @@ fun SeparationMiniBar(
     val heights = MiswolfTokens.heights
     val iconSize = MiswolfTokens.iconSize
 
-    val isThermalBlocked = banner.thermalLevel == ThermalLevel.SEVERE || banner.isThermalWaiting
+    val isThermalBlocked = banner.thermalLevel == ThermalLevel.MODERATE || banner.thermalLevel == ThermalLevel.SEVERE || banner.isThermalWaiting
     val clampedProgress = banner.progressPct.coerceIn(0, 100)
     val bgColor = if (isThermalBlocked) colors.alertBg else colors.surface
     val accentColor = if (isThermalBlocked) colors.alert else colors.brand
