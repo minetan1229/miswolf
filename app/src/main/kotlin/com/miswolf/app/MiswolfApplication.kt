@@ -2,6 +2,7 @@ package com.miswolf.app
 
 import android.app.Application
 import android.content.Context
+import android.os.Build
 import com.miswolf.app.diagnosis.DiagnosisAnalysisPipeline
 import com.miswolf.app.diagnosis.PendingTakeAnalysisStore
 import com.miswolf.app.diagnosis.TakeAnalysisUseCase
@@ -23,6 +24,11 @@ import com.miswolf.app.storage.MiswolfStorageLayout
 import com.miswolf.app.storage.StorageLruManager
 import com.miswolf.app.storage.TakeSummaryRepository
 import com.miswolf.app.ui.state.ActiveTakeLeaseRegistry
+import com.miswolf.app.update.AndroidApkInstaller
+import com.miswolf.app.update.AndroidApkVerifier
+import com.miswolf.app.update.AppUpdateCoordinator
+import com.miswolf.app.update.HttpUrlConnectionUpdateClient
+import com.miswolf.app.update.InstalledAppVersion
 import java.io.File
 import java.util.concurrent.Executors
 import kotlinx.coroutines.CloseableCoroutineDispatcher
@@ -30,6 +36,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 
 /**
@@ -127,16 +134,53 @@ class MiswolfAppContainer(
         )
     }
 
+    val updateCoordinator: AppUpdateCoordinator by lazy {
+        AppUpdateCoordinator(
+            installedVersion = InstalledAppVersion(
+                versionName = BuildConfig.VERSION_NAME,
+                baseVersionCode = BuildConfig.BASE_VERSION_CODE,
+            ),
+            supportedAbis = Build.SUPPORTED_ABIS.toList(),
+            cacheRootDir = appContext.cacheDir,
+            networkClient = HttpUrlConnectionUpdateClient(
+                userAgent = "miswolf-android/${BuildConfig.VERSION_NAME}",
+            ),
+            apkInstaller = AndroidApkInstaller(appContext),
+            apkVerifier = AndroidApkVerifier(appContext),
+            scope = appScope,
+            isBusyWithAudio = { exclusivityCoordinator.state.value != ExclusivityState.IDLE },
+        )
+    }
+
     init {
         // Defer orphan cleanup and LRU index warm-up off the main thread during cold start.
         appScope.launch(Dispatchers.IO) {
+            val nowMs = System.currentTimeMillis()
             runCatching {
                 leaseManager.recoverOrphans(
                     activeJobIds = emptySet(),
-                    nowUtcMs = System.currentTimeMillis(),
+                    nowUtcMs = nowMs,
                 )
             }
             runCatching { lruManager.totalBytes() }
+            runCatching {
+                val updateDir = File(appContext.cacheDir, AppUpdateCoordinator.UPDATE_CACHE_DIR_NAME)
+                updateDir.listFiles()?.forEach { file ->
+                    val isTemp = file.name.endsWith(".tmp")
+                    val isStalePendingApk = file.name == AppUpdateCoordinator.PENDING_APK_FILE_NAME &&
+                        (nowMs - file.lastModified()) > STALE_PENDING_APK_MAX_AGE_MS
+                    if (isTemp || isStalePendingApk) {
+                        file.delete()
+                    }
+                }
+            }
+        }
+        appScope.launch(Dispatchers.Default) {
+            exclusivityCoordinator.state.drop(1).collect { state ->
+                if (state == ExclusivityState.IDLE) {
+                    updateCoordinator.onAudioBecameIdle()
+                }
+            }
         }
     }
 
@@ -144,6 +188,7 @@ class MiswolfAppContainer(
         private const val PREFS_FILE_NAME = "app_preferences.json"
         private const val LRU_INDEX_FILE_NAME = "lru_index.json"
         private const val CALIBRATION_PROFILES_FILE_NAME = "calibration_profiles.json"
+        private const val STALE_PENDING_APK_MAX_AGE_MS = 24L * 60L * 60L * 1000L
 
         @Volatile
         private var fallbackContainer: MiswolfAppContainer? = null
