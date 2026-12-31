@@ -2004,7 +2004,7 @@ void AudioEngineSession::emit_48k_samples(const float* ptr, size_t n, bool disco
             }
             const size_t pushed = user_pcm_spsc_.push(chunk_i16.data(), batch);
             if (pushed < batch) {
-                discontinuity_samples_48k_ += static_cast<uint64_t>(batch - pushed);
+                discontinuity_samples_48k_ += static_cast<int64_t>(batch - pushed);
                 current_hop_discontinuity_ = true;
             }
             pos += batch;

@@ -1246,6 +1246,9 @@ class DiagnosisViewModel(
     private var loadPersistedSummaryJob: Job? = null
     private var totalDurationMs: Long = DEFAULT_TOTAL_DURATION_MS
     private var takeStartMediaFrame: Long = 0L
+    private val handleLifecycleLock = Any()
+    private var analysisInFlight: Boolean = false
+    private var deferredDestroyHandle: Long = 0L
     private var isAbLoopPlaying: Boolean = false
     private var lastEmittedErrorCode: Int = 0
     private var isUiStarted: Boolean = true
@@ -1296,19 +1299,40 @@ class DiagnosisViewModel(
                     engineHandle
                 }
                 if (isCleared.get()) return@launch
-                val outcome = withContext(Dispatchers.IO) {
-                    if (readyHandle == 0L) {
-                        TakeAnalysisOutcome.Failure(
-                            statusCode = MwStatus.ERR_AUDIO_OPEN_FAILED,
-                            message = "オーディオエンジンの初期化に失敗しました。",
-                        )
+                val acquiredForAnalysis = synchronized(handleLifecycleLock) {
+                    if (isCleared.get() || readyHandle == 0L || engineHandle != readyHandle) {
+                        false
                     } else {
-                        useCase.analyzePendingTake(
-                            takeId = takeId,
-                            mode = mode,
-                            songId = songId,
-                            engineHandle = readyHandle,
-                        )
+                        analysisInFlight = true
+                        true
+                    }
+                }
+                val outcome = if (!acquiredForAnalysis) {
+                    if (isCleared.get()) return@launch
+                    TakeAnalysisOutcome.Failure(
+                        statusCode = MwStatus.ERR_AUDIO_OPEN_FAILED,
+                        message = "オーディオエンジンの初期化に失敗しました。",
+                    )
+                } else {
+                    try {
+                        withContext(Dispatchers.IO) {
+                            useCase.analyzePendingTake(
+                                takeId = takeId,
+                                mode = mode,
+                                songId = songId,
+                                engineHandle = readyHandle,
+                            )
+                        }
+                    } finally {
+                        val handleToDestroyLater = synchronized(handleLifecycleLock) {
+                            analysisInFlight = false
+                            val pending = deferredDestroyHandle
+                            deferredDestroyHandle = 0L
+                            pending
+                        }
+                        if (handleToDestroyLater != 0L) {
+                            destroyHandleAndReleaseLease(handleToDestroyLater)
+                        }
                     }
                 }
                 val renderedWaveform = if (outcome is TakeAnalysisOutcome.Success && outcome.result.waveformPeaks.isNotEmpty()) {
@@ -1555,6 +1579,8 @@ class DiagnosisViewModel(
             is DiagnosisUiEvent.SeekTo -> {
                 val clampedMs = event.ms.coerceIn(0L, totalDurationMs)
                 waveformHolder.playheadMs.longValue = clampedMs
+                val currentlyPlaying = (_uiState.value as? DiagnosisUiState.Ready)?.isPlaying == true
+                if (!currentlyPlaying) return
                 val frame = takeStartMediaFrame + clampedMs * FRAMES_PER_MS
                 viewModelScope.launch(controlDispatcher) {
                     val handle = engineHandle
@@ -1885,25 +1911,41 @@ class DiagnosisViewModel(
         stopEventPolling()
         isAbLoopPlaying = false
         waveformHolder.clear()
-        val handleToDestroy = engineHandle
-        engineHandle = 0L
-        if (handleToDestroy != 0L) {
-            val scope = cleanupScope
-            if (scope != null) {
-                scope.launch(NonCancellable + controlDispatcher) {
-                    gateway.stopAndFinalize(handleToDestroy, LongArray(4), FloatArray(6))
-                    gateway.destroy(handleToDestroy)
-                    releaseLeaseSynchronously()
-                }
+        val handleToDestroy: Long
+        val deferred: Boolean
+        synchronized(handleLifecycleLock) {
+            handleToDestroy = engineHandle
+            engineHandle = 0L
+            if (analysisInFlight && handleToDestroy != 0L) {
+                deferredDestroyHandle = handleToDestroy
+                deferred = true
             } else {
+                deferred = false
+            }
+        }
+        if (!deferred) {
+            if (handleToDestroy != 0L) {
+                destroyHandleAndReleaseLease(handleToDestroy)
+            } else {
+                releaseLeaseSynchronously()
+            }
+        }
+        super.onCleared()
+    }
+
+    private fun destroyHandleAndReleaseLease(handleToDestroy: Long) {
+        val scope = cleanupScope
+        if (scope != null) {
+            scope.launch(NonCancellable + controlDispatcher) {
                 gateway.stopAndFinalize(handleToDestroy, LongArray(4), FloatArray(6))
                 gateway.destroy(handleToDestroy)
                 releaseLeaseSynchronously()
             }
         } else {
+            gateway.stopAndFinalize(handleToDestroy, LongArray(4), FloatArray(6))
+            gateway.destroy(handleToDestroy)
             releaseLeaseSynchronously()
         }
-        super.onCleared()
     }
 
     companion object {

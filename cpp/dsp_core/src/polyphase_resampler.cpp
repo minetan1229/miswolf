@@ -491,8 +491,8 @@ bool VocalSubtractor::process_single_chunk(const float* mix_chunk,
 
 void VocalSubtractor::begin_stream() noexcept {
     reset();
-    stream_mix_buf_.reserve(kChunkSamples + kLookaheadSamples + 16384u);
-    stream_vocal_buf_.reserve(kHistoryMargin + kChunkSamples + kLookaheadSamples + 16384u);
+    stream_mix_buf_.reserve(kChunkSamples + kLookaheadSamples + 18432u);
+    stream_vocal_buf_.reserve(kHistoryMargin + kChunkSamples + kLookaheadSamples + 18432u);
 }
 
 bool VocalSubtractor::push_stream(const float* mix,

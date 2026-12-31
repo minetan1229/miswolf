@@ -9,6 +9,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import com.miswolf.separation.OrtSessionHolder
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -41,6 +42,7 @@ class SeparationSessionScope(
     val pauseSignal: AtomicBoolean = AtomicBoolean(false)
     val pauseReason: AtomicReference<PauseReason?> = AtomicReference(null)
     val activeNativeJobId: AtomicLong = AtomicLong(0L)
+    val activeOrtHolder: AtomicReference<OrtSessionHolder?> = AtomicReference(null)
 
     /**
      * Marks this session for pause and records the first reason atomically.

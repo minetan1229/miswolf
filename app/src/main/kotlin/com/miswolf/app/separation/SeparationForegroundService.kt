@@ -49,7 +49,6 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
 
 sealed interface SeparationJobEvent {
     data class Completed(val songId: String, val title: String) : SeparationJobEvent
@@ -100,7 +99,6 @@ class SeparationForegroundService : Service() {
     @Volatile
     private var activeSessionScope: SeparationSessionScope? = null
 
-    private val activeOrtHolder = AtomicReference<OrtSessionHolder?>(null)
 
     @Volatile
     private var resumableJob: ResumableSeparationJob? = null
@@ -428,7 +426,10 @@ class SeparationForegroundService : Service() {
                         }
 
                         override fun onActiveHolderChanged(holder: OrtSessionHolder?) {
-                            activeOrtHolder.set(holder)
+                            sessionScope.activeOrtHolder.set(holder)
+                            if (holder != null && sessionScope.pauseReason.get() == PauseReason.TIMEOUT) {
+                                runCatching { holder.requestTerminate() }
+                            }
                         }
                     },
                     thermalAdvisor = ThermalThrottleAdvisor {
@@ -627,7 +628,7 @@ class SeparationForegroundService : Service() {
             if (nativeJobId != 0L) {
                 runCatching { MiswolfApplication.containerFrom(applicationContext).audioGateway.cancelJob(nativeJobId) }
             }
-            runCatching { activeOrtHolder.getAndSet(null)?.requestTerminate() }
+            runCatching { scopeToPause?.activeOrtHolder?.getAndSet(null)?.requestTerminate() }
             val currentBanner = _bannerState.value
             if (currentBanner != null) {
                 _bannerState.value = currentBanner.copy(isPaused = true)

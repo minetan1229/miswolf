@@ -15,7 +15,9 @@ RAW_DP_SP_RE = re.compile(r"(?<![A-Za-z0-9_])(\d+(?:\.\d+)?)\.(dp|sp)\b|\b(Dp|Te
 DRAW_ALLOC_RE = re.compile(r"\b(Paint|Path|Rect)\s*\(|\b(PathEffect|Brush)\.")
 DRAW_BLOCK_START_RE = re.compile(r"\b(?:onDrawBehind|onDrawWithContent|drawBehind|drawWithContent)\s*\{|\bCanvas\s*(?:\(|\{)")
 UNICODE_ESCAPE_RE = re.compile(
-    r"\\u([0-9a-fA-F]{4})\\u([0-9a-fA-F]{4})|\\U([0-9a-fA-F]{8})|\\u([0-9a-fA-F]{4})"
+    r"\\u([dD][89aAbB][0-9a-fA-F]{2})\\u([dD][c-fC-F][0-9a-fA-F]{2})"
+    r"|\\U([0-9a-fA-F]{8})"
+    r"|\\u([0-9a-fA-F]{4})"
 )
 
 
@@ -35,11 +37,7 @@ def iter_decoded_codepoints(line: str) -> list[int]:
         if m.group(1) and m.group(2):
             hi = int(m.group(1), 16)
             lo = int(m.group(2), 16)
-            if 0xD800 <= hi <= 0xDBFF and 0xDC00 <= lo <= 0xDFFF:
-                cps.append(0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00))
-            else:
-                cps.append(hi)
-                cps.append(lo)
+            cps.append(0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00))
         elif m.group(3):
             cps.append(int(m.group(3), 16))
         elif m.group(4):
@@ -47,27 +45,54 @@ def iter_decoded_codepoints(line: str) -> list[int]:
     return cps
 
 
-def strip_comments(line: str, in_block_comment: bool) -> tuple[str, bool]:
+def strip_comments(line: str, in_block_comment: bool, in_raw_string: bool) -> tuple[str, bool, bool]:
     out: list[str] = []
     i = 0
     n = len(line)
+    in_string = False
     while i < n:
         if in_block_comment:
             end = line.find("*/", i)
             if end < 0:
-                return "".join(out), True
+                return "".join(out), True, in_raw_string
             in_block_comment = False
             i = end + 2
+        elif in_raw_string:
+            if line.startswith('"""', i):
+                out.append('"""')
+                in_raw_string = False
+                i += 3
+            else:
+                out.append(line[i])
+                i += 1
+        elif in_string:
+            ch = line[i]
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(line[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                in_string = False
+            i += 1
         else:
-            if line.startswith("//", i):
+            if line.startswith('"""', i):
+                out.append('"""')
+                in_raw_string = True
+                i += 3
+            elif line[i] == '"':
+                out.append('"')
+                in_string = True
+                i += 1
+            elif line.startswith("//", i):
                 break
-            if line.startswith("/*", i):
+            elif line.startswith("/*", i):
                 in_block_comment = True
                 i += 2
             else:
                 out.append(line[i])
                 i += 1
-    return "".join(out), in_block_comment
+    return "".join(out), in_block_comment, in_raw_string
 
 
 def main() -> int:
@@ -116,12 +141,15 @@ def main() -> int:
                     preview_depth = 0
 
                     in_block_comment = False
+                    in_raw_string = False
                     in_draw_block = False
                     draw_pending_brace = False
                     draw_depth = 0
 
                     for lineno, line in enumerate(lines, start=1):
-                        code, in_block_comment = strip_comments(line, in_block_comment)
+                        code, in_block_comment, in_raw_string = strip_comments(
+                            line, in_block_comment, in_raw_string
+                        )
                         stripped = code.strip()
                         opens = code.count("{")
                         closes = code.count("}")
@@ -153,20 +181,27 @@ def main() -> int:
                         # Track DrawScope bodies (excluding drawWithCache pre-allocation setup)
                         if not in_draw_block:
                             if draw_pending_brace:
-                                if opens > 0:
-                                    in_draw_block = True
+                                brace_pos = code.find("{")
+                                if brace_pos >= 0:
+                                    tail = code[brace_pos + 1:]
+                                    for m in DRAW_ALLOC_RE.finditer(tail):
+                                        errors.append(f"[DRAW_ALLOC] {rel}:{lineno}: '{m.group(0)}'")
                                     draw_pending_brace = False
-                                    draw_depth = opens - closes
-                                    if draw_depth <= 0:
-                                        in_draw_block = False
+                                    draw_depth = code[brace_pos:].count("{") - code[brace_pos:].count("}")
+                                    in_draw_block = draw_depth > 0
+                                    if not in_draw_block:
                                         draw_depth = 0
                                 continue
-                            if DRAW_BLOCK_START_RE.search(code):
-                                if opens > 0:
-                                    in_draw_block = True
-                                    draw_depth = opens - closes
-                                    if draw_depth <= 0:
-                                        in_draw_block = False
+                            start_match = DRAW_BLOCK_START_RE.search(code)
+                            if start_match:
+                                brace_pos = code.find("{", start_match.start())
+                                if brace_pos >= 0:
+                                    tail = code[brace_pos + 1:]
+                                    for m in DRAW_ALLOC_RE.finditer(tail):
+                                        errors.append(f"[DRAW_ALLOC] {rel}:{lineno}: '{m.group(0)}'")
+                                    draw_depth = code[brace_pos:].count("{") - code[brace_pos:].count("}")
+                                    in_draw_block = draw_depth > 0
+                                    if not in_draw_block:
                                         draw_depth = 0
                                 else:
                                     draw_pending_brace = True
