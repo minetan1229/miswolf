@@ -44,7 +44,7 @@ Version: `1.1.0` (Basic Design v1.1.0 Frozen after 5-Panel Audit)
 - **SDK 固定**: `compileSdk = 35`, `targetSdk = 35`, `minSdk = 29`（Android 10+）。
 - **ネイティブビルド**: AGP `>= 8.5.1`、NDK `>= r28`、16KB ページサイズ対応済み `onnxruntime-android` バージョンを `libs.versions.toml` で固定（未対応の `onnxruntime-extensions` 等は禁止）。
 - **Auto Backup 除外**: `filesDir/miswolf/` 配下の音声キャッシュ・録音データ・ログは `data_extraction_rules.xml` で Android Auto Backup から除外する。
-- **外部通信なし**: コア機能（録音・診断・音源分離）は完全オフライン動作とする。任意モデルダウンロード以外のネットワーク権限・テレメトリ・解析 SDK を追加しない。
+- **外部通信の最小化**: コア機能（録音・診断・音源分離）は完全オフライン動作とする。ネットワーク通信は GitHub Releases によるアプリ更新確認・署名済み APK 取得および任意モデル取得のみに限定し、テレメトリ・解析 SDK は追加しない。
 
 ## 5. 必須 CI ゲート一覧
 1. **C++ `ctest` (2ジョブ分離)**: `ASan+UBSan` ジョブと `TSan` ジョブを分離実行。合成波形テスト（440Hz サイン波誤差 `<= 0.5Hz`、+120ms オンセット、SNR 6dB 固定シード、5Hz ビブラート検出＋4.0/8.0Hz・15cent・400ms 棄却境界、しゃくり検出・逆行15cent棄却境界、低信頼ノイズ区間での偽陽性ゼロ、`octave_shift == -1`、無音/`NaN`/クリップ/70ms vs 80ms ノート統合境界、`format_version = 2` ゴールデンヘッダ＆CRC32破損フォールバック、RT 非アロケーション、ロックフリーリングバッファ競合）を通過すること。
