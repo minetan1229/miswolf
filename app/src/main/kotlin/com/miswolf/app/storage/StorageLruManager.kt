@@ -286,73 +286,83 @@ class StorageLruManager(
         var bytesFreed = 0L
         val limit = maxBytes
 
-        // Step 1: Per karaoke song cap (max 10 unpinned user.pcm, excluding _solo).
-        val karaokeSongs: Map<String, List<LruEntry>> = synchronized(lock) {
-            ensureLoadedLocked()
-            entries.values
-                .filter {
-                    it.kind == LruItemKind.USER_PCM &&
-                        !it.isPinned &&
-                        it.songId != null &&
-                        it.songId != MiswolfStorageLayout.SOLO_DIR_NAME
-                }
-                .groupBy { it.songId!! }
-        }
-
-        for ((_, songTakes) in karaokeSongs) {
-            if (songTakes.size <= MAX_UNPINNED_KARAOKE_TAKES_PER_SONG) continue
-            val excessCount = songTakes.size - MAX_UNPINNED_KARAOKE_TAKES_PER_SONG
-            val candidates = songTakes.sortedWith(
-                compareBy<LruEntry> { it.lastAccessedUtcMs }.thenBy { it.key },
-            )
-            var removedForSong = 0
-            for (candidate in candidates) {
-                if (removedForSong >= excessCount) break
-                if (tryEvictEntry(candidate)) {
-                    evictedKeys.add(candidate.key)
-                    bytesFreed += candidate.sizeBytes
-                    removedForSong += 1
-                } else {
-                    skippedLeasedKeys.add(candidate.key)
-                }
-            }
-        }
-
-        // Step 2: Global cap — evict oldest unleased, unpinned user.pcm first (including _solo).
-        if (totalBytes() > limit) {
-            val userPcmCandidates = synchronized(lock) {
-            ensureLoadedLocked()
+        try {
+            // Step 1: Per karaoke song cap (max 10 unpinned user.pcm, excluding _solo).
+            val karaokeSongs: Map<String, List<LruEntry>> = synchronized(lock) {
+                ensureLoadedLocked()
                 entries.values
-                    .filter { it.kind == LruItemKind.USER_PCM && !it.isPinned }
-                    .sortedWith(compareBy<LruEntry> { it.lastAccessedUtcMs }.thenBy { it.key })
+                    .filter {
+                        it.kind == LruItemKind.USER_PCM &&
+                            !it.isPinned &&
+                            it.songId != null &&
+                            it.songId != MiswolfStorageLayout.SOLO_DIR_NAME
+                    }
+                    .groupBy { it.songId!! }
             }
-            for (candidate in userPcmCandidates) {
-                if (totalBytes() <= limit) break
-                if (tryEvictEntry(candidate)) {
-                    evictedKeys.add(candidate.key)
-                    bytesFreed += candidate.sizeBytes
-                } else if (candidate.key !in skippedLeasedKeys) {
-                    skippedLeasedKeys.add(candidate.key)
-                }
-            }
-        }
 
-        // Step 3: Global cap — evict oldest unleased, unpinned song large file sets.
-        if (totalBytes() > limit) {
-            val songCandidates = synchronized(lock) {
-            ensureLoadedLocked()
-                entries.values
-                    .filter { it.kind == LruItemKind.SONG_LARGE_SET && !it.isPinned }
-                    .sortedWith(compareBy<LruEntry> { it.lastAccessedUtcMs }.thenBy { it.key })
-            }
-            for (candidate in songCandidates) {
-                if (totalBytes() <= limit) break
-                if (tryEvictEntry(candidate)) {
-                    evictedKeys.add(candidate.key)
-                    bytesFreed += candidate.sizeBytes
-                } else if (candidate.key !in skippedLeasedKeys) {
-                    skippedLeasedKeys.add(candidate.key)
+            for ((_, songTakes) in karaokeSongs) {
+                if (songTakes.size <= MAX_UNPINNED_KARAOKE_TAKES_PER_SONG) continue
+                val excessCount = songTakes.size - MAX_UNPINNED_KARAOKE_TAKES_PER_SONG
+                val candidates = songTakes.sortedWith(
+                    compareBy<LruEntry> { it.lastAccessedUtcMs }.thenBy { it.key },
+                )
+                var removedForSong = 0
+                for (candidate in candidates) {
+                    if (removedForSong >= excessCount) break
+                    if (tryEvictEntry(candidate, persistImmediately = false)) {
+                        evictedKeys.add(candidate.key)
+                        bytesFreed += candidate.sizeBytes
+                        removedForSong += 1
+                    } else {
+                        skippedLeasedKeys.add(candidate.key)
+                    }
                 }
+            }
+
+            // Step 2: Global cap — evict oldest unleased, unpinned user.pcm first (including _solo).
+            if (totalBytes() > limit) {
+                val userPcmCandidates = synchronized(lock) {
+                    ensureLoadedLocked()
+                    entries.values
+                        .filter { it.kind == LruItemKind.USER_PCM && !it.isPinned }
+                        .sortedWith(compareBy<LruEntry> { it.lastAccessedUtcMs }.thenBy { it.key })
+                }
+                for (candidate in userPcmCandidates) {
+                    if (totalBytes() <= limit) break
+                    if (tryEvictEntry(candidate, persistImmediately = false)) {
+                        evictedKeys.add(candidate.key)
+                        bytesFreed += candidate.sizeBytes
+                    } else if (candidate.key !in skippedLeasedKeys) {
+                        skippedLeasedKeys.add(candidate.key)
+                    }
+                }
+            }
+
+            // Step 3: Global cap — evict oldest unleased, unpinned song large file sets.
+            if (totalBytes() > limit) {
+                val songCandidates = synchronized(lock) {
+                    ensureLoadedLocked()
+                    entries.values
+                        .filter { it.kind == LruItemKind.SONG_LARGE_SET && !it.isPinned }
+                        .sortedWith(compareBy<LruEntry> { it.lastAccessedUtcMs }.thenBy { it.key })
+                }
+                for (candidate in songCandidates) {
+                    if (totalBytes() <= limit) break
+                    if (tryEvictEntry(candidate, persistImmediately = false)) {
+                        evictedKeys.add(candidate.key)
+                        bytesFreed += candidate.sizeBytes
+                    } else if (candidate.key !in skippedLeasedKeys) {
+                        skippedLeasedKeys.add(candidate.key)
+                    }
+                }
+            }
+        } finally {
+            if (evictedKeys.isNotEmpty()) {
+                val snap = synchronized(lock) {
+                    ensureLoadedLocked()
+                    capturePersistSnapshotLocked()
+                }
+                persistOffLock(snap)
             }
         }
 
@@ -364,7 +374,7 @@ class StorageLruManager(
         )
     }
 
-    private fun tryEvictEntry(entry: LruEntry): Boolean {
+    private fun tryEvictEntry(entry: LruEntry, persistImmediately: Boolean = true): Boolean {
         val current = synchronized(lock) {
             ensureLoadedLocked()
             val latest = entries[entry.key]
@@ -392,9 +402,11 @@ class StorageLruManager(
                 val snap = synchronized(lock) {
                     ensureLoadedLocked()
                     entries.remove(current.key)
-                    capturePersistSnapshotLocked()
+                    if (persistImmediately) capturePersistSnapshotLocked() else null
                 }
-                persistOffLock(snap)
+                if (snap != null) {
+                    persistOffLock(snap)
+                }
             }
             succeeded
         } finally {
@@ -418,8 +430,10 @@ class StorageLruManager(
             if (gen <= lastPersistedGeneration) {
                 return
             }
-            store.save(list)
-            lastPersistedGeneration = gen
+            runCatching {
+                store.save(list)
+                lastPersistedGeneration = gen
+            }
         }
     }
 

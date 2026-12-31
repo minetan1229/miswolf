@@ -49,6 +49,7 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 sealed interface SeparationJobEvent {
     data class Completed(val songId: String, val title: String) : SeparationJobEvent
@@ -98,6 +99,8 @@ class SeparationForegroundService : Service() {
 
     @Volatile
     private var activeSessionScope: SeparationSessionScope? = null
+
+    private val activeOrtHolder = AtomicReference<OrtSessionHolder?>(null)
 
     @Volatile
     private var resumableJob: ResumableSeparationJob? = null
@@ -289,15 +292,18 @@ class SeparationForegroundService : Service() {
         _bannerState.value = null
         val container = MiswolfApplication.containerFrom(applicationContext)
         container.appScope.launch(NonCancellable + Dispatchers.IO) {
-            runCatching { jobToCancel?.cancelAndJoin() }
-            if (saved != null) {
-                runCatching { container.storageLayout.jobStagingDir(saved.jobKey).deleteRecursively() }
+            try {
+                runCatching { jobToCancel?.cancelAndJoin() }
+                if (saved != null) {
+                    runCatching { container.storageLayout.jobStagingDir(saved.jobKey).deleteRecursively() }
+                }
+            } finally {
+                val stillCancelled = synchronized(jobLock) { jobGeneration == cancelGen }
+                if (stillCancelled) {
+                    releaseWakeLock()
+                    finishService()
+                }
             }
-        }
-        val stillCancelled = synchronized(jobLock) { jobGeneration == cancelGen }
-        if (stillCancelled) {
-            releaseWakeLock()
-            finishService()
         }
     }
 
@@ -416,6 +422,14 @@ class SeparationForegroundService : Service() {
                                 null
                             }
                         }
+
+                        override fun onNativeJobChanged(nativeJobId: Long) {
+                            sessionScope.activeNativeJobId.set(nativeJobId)
+                        }
+
+                        override fun onActiveHolderChanged(holder: OrtSessionHolder?) {
+                            activeOrtHolder.set(holder)
+                        }
                     },
                     thermalAdvisor = ThermalThrottleAdvisor {
                         val level = thermalGovernor.thermalLevel.value
@@ -462,6 +476,7 @@ class SeparationForegroundService : Service() {
                 when (val res = outcome) {
                     is SeparationOutcome.Completed -> {
                         resumableJob = null
+                        runCatching { stagingDir.deleteRecursively() }
                         registerCompletedSongInLru(container, res.songId, res.songDir)
                         _bannerState.value = null
                         _jobEvents.tryEmit(SeparationJobEvent.Completed(res.songId, title))
@@ -608,6 +623,11 @@ class SeparationForegroundService : Service() {
         }
         try {
             scopeToPause?.markPaused(PauseReason.TIMEOUT)
+            val nativeJobId = scopeToPause?.activeNativeJobId?.get() ?: 0L
+            if (nativeJobId != 0L) {
+                runCatching { MiswolfApplication.containerFrom(applicationContext).audioGateway.cancelJob(nativeJobId) }
+            }
+            runCatching { activeOrtHolder.getAndSet(null)?.requestTerminate() }
             val currentBanner = _bannerState.value
             if (currentBanner != null) {
                 _bannerState.value = currentBanner.copy(isPaused = true)

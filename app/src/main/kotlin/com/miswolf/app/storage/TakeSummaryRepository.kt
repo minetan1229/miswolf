@@ -165,7 +165,6 @@ class TakeSummaryRepository(
         if (isDirectoryNonSymlink(soloDir)) {
             val soloChildren = soloDir.listFiles().orEmpty()
             for (takeDir in soloChildren) {
-                if (records.size >= MAX_HISTORY_RECORDS) break
                 val takeId = safeSegmentOrNull(takeDir.name) ?: continue
                 if (!isDirectoryNonSymlink(takeDir)) continue
                 val record = readTakeRecordFromDir(
@@ -186,7 +185,6 @@ class TakeSummaryRepository(
         // 2. Scan takes/<song_id>/*/ (skip _solo)
         val songDirs = takesDir.listFiles().orEmpty()
         for (songTakesDir in songDirs) {
-            if (records.size >= MAX_HISTORY_RECORDS) break
             val dirName = songTakesDir.name
             if (dirName == MiswolfStorageLayout.SOLO_DIR_NAME) continue
             val songId = safeSegmentOrNull(dirName) ?: continue
@@ -197,7 +195,6 @@ class TakeSummaryRepository(
 
             val takeChildren = songTakesDir.listFiles().orEmpty()
             for (takeDir in takeChildren) {
-                if (records.size >= MAX_HISTORY_RECORDS) break
                 val takeId = safeSegmentOrNull(takeDir.name) ?: continue
                 if (!isDirectoryNonSymlink(takeDir)) continue
                 val record = readTakeRecordFromDir(
@@ -215,10 +212,12 @@ class TakeSummaryRepository(
             }
         }
 
-        return records.sortedWith(
-            compareByDescending<StoredTakeRecord> { it.summary.createdAtUtc }
-                .thenByDescending { it.summary.takeId },
-        )
+        return records
+            .sortedWith(
+                compareByDescending<StoredTakeRecord> { it.summary.createdAtUtc }
+                    .thenByDescending { it.summary.takeId },
+            )
+            .take(MAX_HISTORY_RECORDS)
     }
 
     private fun readTakeRecordFromDir(

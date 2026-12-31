@@ -102,7 +102,7 @@ class TakeAnalysisUseCase(
         engineHandle: Long,
         waveformWidth: Int = DEFAULT_WAVEFORM_WIDTH,
     ): TakeAnalysisOutcome {
-        val capture = pendingStore.take(takeId)
+        val capture = pendingStore.peek(takeId)
             ?: return TakeAnalysisOutcome.Failure(
                 statusCode = MwStatus.ERR_INVALID_STATE,
                 message = "解析対象の録音データが見つかりませんでした。",
@@ -205,11 +205,14 @@ class TakeAnalysisUseCase(
                 message = "診断結果の保存に失敗しました。",
             )
         }
+        pendingStore.take(takeId)
 
         val durationMs = (userFeatures.totalSamples / FRAMES_PER_MS).coerceAtLeast(1L)
         val hasSongAudio = mode == SingMode.KARAOKE && !songId.isNullOrBlank() && runCatching {
             val safeSong = MiswolfStorageLayout.requireSafeSegment(songId, "songId")
-            layout.songInstFile(safeSong).exists()
+            val instFile = layout.songInstFile(safeSong)
+            val refVocalFile = layout.songRefVocalFile(safeSong)
+            isNonEmptyRegularNonSymlink(instFile) && isNonEmptyRegularNonSymlink(refVocalFile)
         }.getOrDefault(false)
 
         return TakeAnalysisOutcome.Success(
@@ -293,6 +296,14 @@ class TakeAnalysisUseCase(
         val offset = RMS_CHANNEL_INDEX * frameCount
         if (offset + frameCount > features.soaFeatures.size) return FloatArray(0)
         return features.soaFeatures.copyOfRange(offset, offset + frameCount)
+    }
+
+    private fun isNonEmptyRegularNonSymlink(file: File): Boolean {
+        return try {
+            !java.nio.file.Files.isSymbolicLink(file.toPath()) && file.isFile && file.length() > 0L
+        } catch (_: Exception) {
+            false
+        }
     }
 
     companion object {
