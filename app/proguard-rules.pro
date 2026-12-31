@@ -45,3 +45,15 @@
 -keepclasseswithmembers class com.miswolf.app.ui.navigation.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+
+-keep,includedescriptorclasses class com.miswolf.app.update.**$$serializer { *; }
+-keepclassmembers class com.miswolf.app.update.** {
+    *** Companion;
+    public static ** INSTANCE;
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keepclasseswithmembers class com.miswolf.app.update.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
