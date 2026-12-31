@@ -163,16 +163,17 @@ fun StartupPitchStaircaseOverlay(
     }
 
     LaunchedEffect(lifecycleOwner) {
+        var accumulatedNanos = 0L
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            var startNanos = -1L
+            var lastFrameNanos = -1L
             while (!finished.get()) {
                 val nowNanos = withFrameNanos { it }
                 if (finished.get()) break
-                if (startNanos < 0L) {
-                    startNanos = nowNanos
+                if (lastFrameNanos >= 0L) {
+                    accumulatedNanos += (nowNanos - lastFrameNanos).coerceAtLeast(0L)
                 }
-                val elapsed = (nowNanos - startNanos).coerceAtLeast(0L)
-                val fraction = (elapsed.toFloat() / StartupMotionDefaults.DURATION_NANOS.toFloat())
+                lastFrameNanos = nowNanos
+                val fraction = (accumulatedNanos.toFloat() / StartupMotionDefaults.DURATION_NANOS.toFloat())
                     .coerceIn(0f, 1f)
                 progress = fraction
                 if (fraction >= 1f) {
@@ -203,6 +204,7 @@ fun StartupPitchStaircaseContent(
     val typography = MiswolfTokens.typography
     val startup = MiswolfTokens.startup
     val appName = stringResource(R.string.app_name)
+    val skipActionLabel = stringResource(R.string.startup_skip_action)
     val latestOnSkip by rememberUpdatedState(onSkip)
 
     val tapModifier = if (onSkip != null) {
@@ -216,7 +218,7 @@ fun StartupPitchStaircaseContent(
     val semanticsModifier = if (onSkip != null) {
         Modifier.clearAndSetSemantics {
             contentDescription = appName
-            onClick(label = "Skip") {
+            onClick(label = skipActionLabel) {
                 latestOnSkip?.invoke()
                 true
             }
