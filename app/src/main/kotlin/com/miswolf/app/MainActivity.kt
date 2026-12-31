@@ -3,9 +3,11 @@ package com.miswolf.app
 import android.app.Activity
 import android.content.ComponentCallbacks2
 import android.content.Intent
+import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
@@ -35,6 +37,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -46,6 +50,8 @@ import com.miswolf.app.ui.components.CoverArtCache
 import com.miswolf.app.ui.components.ForceUpdateOverlay
 import com.miswolf.app.ui.components.MiswolfBottomBar
 import com.miswolf.app.ui.components.SeparationMiniBar
+import com.miswolf.app.ui.components.StartupPitchStaircaseOverlay
+import com.miswolf.app.ui.components.shouldSkipStartupAnimation
 import com.miswolf.app.ui.navigation.GrowthRoute
 import com.miswolf.app.ui.navigation.HomeRoute
 import com.miswolf.app.ui.navigation.KaraokeRoute
@@ -64,11 +70,24 @@ import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
+        )
+        val shouldPlayStartup = savedInstanceState == null &&
+            !shouldSkipStartupAnimation(this) &&
+            MiswolfApplication.containerFrom(this).tryConsumeStartupAnimation()
+        if (shouldPlayStartup) {
+            // Hand off directly to the matching white-canvas Compose overlay without double-fading.
+            splashScreen.setOnExitAnimationListener { splashScreenViewProvider ->
+                splashScreenViewProvider.remove()
+            }
+        }
         setContent {
             MiswolfTheme {
-                MiswolfRootApp()
+                MiswolfRootApp(initialPlayStartupAnimation = shouldPlayStartup)
             }
         }
     }
@@ -91,7 +110,9 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun MiswolfRootApp() {
+private fun MiswolfRootApp(
+    initialPlayStartupAnimation: Boolean = false,
+) {
     val context = LocalContext.current
     val appContext = context.applicationContext
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -126,13 +147,22 @@ private fun MiswolfRootApp() {
     val currentDestination = backStackEntry?.destination
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    var showStartupOverlay by remember { mutableStateOf(initialPlayStartupAnimation) }
     var showCalibrationModal by rememberSaveable { mutableStateOf(false) }
     var showSettingsSheet by rememberSaveable { mutableStateOf(false) }
     var separationBanner by remember { mutableStateOf<SeparationBannerState?>(null) }
     var miniBarActionHandler by remember { mutableStateOf<((SeparationMiniBarAction) -> Unit)?>(null) }
 
+    // Consume the startup overlay permanently if navigation leaves Home before completion.
+    LaunchedEffect(currentDestination) {
+        if (currentDestination != null && !currentDestination.hasRoute<HomeRoute>()) {
+            showStartupOverlay = false
+        }
+    }
+
     LaunchedEffect(isForceBlocking) {
         if (isForceBlocking) {
+            showStartupOverlay = false
             showSettingsSheet = false
             showCalibrationModal = false
         }
@@ -145,12 +175,22 @@ private fun MiswolfRootApp() {
         else -> -1
     }
     val showBottomBar = currentTab >= 0
+    val isStartupOverlayVisible = showStartupOverlay &&
+        !isForceBlocking &&
+        (currentDestination == null || currentDestination.hasRoute<HomeRoute>())
 
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             modifier = Modifier
                 .fillMaxSize()
-                .background(MiswolfTokens.colors.canvas),
+                .background(MiswolfTokens.colors.canvas)
+                .then(
+                    if (isForceBlocking || isStartupOverlayVisible) {
+                        Modifier.clearAndSetSemantics { }
+                    } else {
+                        Modifier
+                    },
+                ),
             containerColor = MiswolfTokens.colors.canvas,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             snackbarHost = {
@@ -225,6 +265,12 @@ private fun MiswolfRootApp() {
                 onShowMessage = { message ->
                     scope.launch { snackbarHostState.showSnackbar(message) }
                 },
+            )
+        }
+
+        if (isStartupOverlayVisible) {
+            StartupPitchStaircaseOverlay(
+                onFinished = { showStartupOverlay = false },
             )
         }
 

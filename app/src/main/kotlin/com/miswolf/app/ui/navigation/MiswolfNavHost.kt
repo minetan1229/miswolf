@@ -448,6 +448,42 @@ fun MiswolfNavHost(
             val diagnosisViewModel: DiagnosisViewModel = viewModel(factory = diagnosisFactory)
             val state by diagnosisViewModel.uiState.collectAsStateWithLifecycle()
             val lifecycleOwner = LocalLifecycleOwner.current
+            val audioObserver = remember(context, diagnosisViewModel) {
+                AudioSessionSystemObserver(
+                    context = context,
+                    onFocusLost = {
+                        diagnosisViewModel.stopPlaybackOnInterrupt("他のアプリが音声を使用したため再生を停止しました")
+                    },
+                    onBecomingNoisy = {
+                        diagnosisViewModel.stopPlaybackOnInterrupt("音声出力が切断されたため再生を停止しました")
+                    },
+                    onRouteChanged = {},
+                    focusRequest = diagnosisViewModel.sharedAudioFocusRequest,
+                )
+            }
+
+            DisposableEffect(lifecycleOwner, audioObserver, diagnosisViewModel) {
+                diagnosisViewModel.bindAudioFocusHandlers(
+                    requester = { exclusive -> audioObserver.requestAudioFocus(exclusive) },
+                    abandoner = { audioObserver.abandonAudioFocus() },
+                )
+                audioObserver.startObserving()
+                val stopObserver = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_STOP) {
+                        val isConfigChange = context.findActivity()?.isChangingConfigurations == true
+                        if (!isConfigChange) {
+                            diagnosisViewModel.stopPlaybackOnInterrupt("バックグラウンド移行のため再生を停止しました")
+                        }
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(stopObserver)
+                onDispose {
+                    val isConfigChange = context.findActivity()?.isChangingConfigurations == true
+                    lifecycleOwner.lifecycle.removeObserver(stopObserver)
+                    diagnosisViewModel.clearAudioFocusHandlers()
+                    audioObserver.stopObserving(abandonFocus = !isConfigChange)
+                }
+            }
 
             LaunchedEffect(lifecycleOwner) {
                 lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
