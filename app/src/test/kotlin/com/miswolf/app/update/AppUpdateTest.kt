@@ -422,6 +422,57 @@ class AppUpdateTest {
         assertEquals("https://github.com/minetan1229/miswolf/releases/tag/v0.2.0", err.manualDownloadUrl)
     }
 
+    @Test
+    fun coordinator_duplicateStartUpdateWhileActiveSession_doesNotInvokeInstallerTwice() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val sha = "3".repeat(64)
+        val candidate = UpdateCandidate(
+            tagName = "v0.2.0",
+            versionName = "0.2.0",
+            baseVersionCode = 2,
+            apkFileName = "miswolf-v0.2.0-arm64-v8a.apk",
+            apkDownloadUrl = APK_URL,
+            expectedSha256 = sha,
+            expectedSizeBytes = 4L,
+            releaseNotes = "",
+            isForceUpdate = false,
+        )
+        val fakeInstaller = FakeApkInstaller(canInstall = true)
+        val coordinator = AppUpdateCoordinator(
+            installedVersion = InstalledAppVersion("0.1.0", 1),
+            supportedAbis = listOf("arm64-v8a"),
+            cacheRootDir = tempFolder.newFolder("cache"),
+            networkClient = FakeUpdateNetworkClient(Result.failure(IOException("unused"))),
+            apkInstaller = fakeInstaller,
+            apkVerifier = FakeApkVerifier(ApkVerificationResult.Valid),
+            scope = this,
+            ioDispatcher = dispatcher,
+        )
+
+        coordinator.startUpdate(candidate)
+        advanceUntilIdle()
+        assertEquals(1, fakeInstaller.installCalls)
+        assertTrue(coordinator.state.value is AppUpdateState.Installing)
+        val token = fakeInstaller.lastSessionToken!!
+
+        // Duplicate tap while Installing must be ignored.
+        coordinator.startUpdate(candidate)
+        advanceUntilIdle()
+        assertEquals(1, fakeInstaller.installCalls)
+
+        // Duplicate tap while AwaitingUserConfirmation must also be ignored.
+        coordinator.onInstallCallback(
+            sessionToken = token,
+            status = PackageInstaller.STATUS_PENDING_USER_ACTION,
+            statusMessage = "",
+            confirmIntent = Intent("test.confirm"),
+        )
+        assertTrue(coordinator.state.value is AppUpdateState.AwaitingUserConfirmation)
+        coordinator.startUpdate(candidate)
+        advanceUntilIdle()
+        assertEquals(1, fakeInstaller.installCalls)
+    }
+
     private fun forceRelease(sha: String): GitHubReleaseDto = GitHubReleaseDto(
         tagName = "v0.2.0",
         body = "[FORCE_UPDATE]",

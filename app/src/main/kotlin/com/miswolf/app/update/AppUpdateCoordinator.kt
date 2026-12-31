@@ -299,6 +299,13 @@ class AppUpdateCoordinator(
     }
 
     private suspend fun beginInstallLocked(candidate: UpdateCandidate) {
+        val hasActiveSession = synchronized(stateLock) {
+            activeSessionToken != null ||
+                _state.value is AppUpdateState.Installing ||
+                _state.value is AppUpdateState.AwaitingUserConfirmation
+        }
+        if (hasActiveSession) return
+
         if (isBusyWithAudio()) {
             synchronized(stateLock) {
                 if (candidate.isForceUpdate) {
