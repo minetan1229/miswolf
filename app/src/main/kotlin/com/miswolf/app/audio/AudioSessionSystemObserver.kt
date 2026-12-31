@@ -213,9 +213,10 @@ class AudioSessionSystemObserver(
         val inputs = runCatching { manager.getDevices(AudioManager.GET_DEVICES_INPUTS) }.getOrNull().orEmpty()
         val outputs = runCatching { manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS) }.getOrNull().orEmpty()
 
-        val activeInput = selectPreferredInput(inputs)
+        val btCommActive = isBluetoothCommActive(manager)
+        val activeInput = selectPreferredInput(inputs, btCommActive)
         val activeOutput = selectPreferredOutput(outputs)
-        val isBtMic = activeInput != null && isBluetoothMicType(activeInput.type)
+        val isBtMic = activeInput != null && isBluetoothMicType(activeInput.type, btCommActive)
 
         val propRate = runCatching {
             manager.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)?.toIntOrNull()
@@ -236,7 +237,19 @@ class AudioSessionSystemObserver(
 
 
 
-        private fun isBluetoothMicType(type: Int): Boolean {
+        private fun isBluetoothCommActive(manager: AudioManager): Boolean {
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val commType = runCatching { manager.communicationDevice?.type }.getOrNull()
+                commType == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                    commType == AudioDeviceInfo.TYPE_BLE_HEADSET
+            } else {
+                @Suppress("DEPRECATION")
+                runCatching { manager.isBluetoothScoOn }.getOrDefault(false)
+            }
+        }
+
+        private fun isBluetoothMicType(type: Int, btCommActive: Boolean): Boolean {
+            if (!btCommActive) return false
             if (type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) return true
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                 type == AudioDeviceInfo.TYPE_BLE_HEADSET
@@ -246,10 +259,12 @@ class AudioSessionSystemObserver(
             return false
         }
 
-        private fun selectPreferredInput(inputs: Array<out AudioDeviceInfo>): AudioDeviceInfo? {
+        private fun selectPreferredInput(
+            inputs: Array<out AudioDeviceInfo>,
+            btCommActive: Boolean,
+        ): AudioDeviceInfo? {
             if (inputs.isEmpty()) return null
-            // Prefer external wired/USB/BT mic when connected, otherwise built-in mic.
-            return inputs.firstOrNull { isBluetoothMicType(it.type) }
+            return inputs.firstOrNull { isBluetoothMicType(it.type, btCommActive) }
                 ?: inputs.firstOrNull {
                     it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
                         it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
