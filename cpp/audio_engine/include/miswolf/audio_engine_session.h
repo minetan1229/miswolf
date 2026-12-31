@@ -277,7 +277,8 @@ public:
     MwStatus start_compare(const std::string& inst_pcm_path,
                            const std::string& ref_vocal_pcm_path,
                            const std::string& user_pcm_path,
-                           int64_t start_media_frame);
+                           int64_t start_media_frame,
+                           int64_t user_frame_offset = 0);
     MwStatus set_compare_mix(float ref_weight, float user_weight, float inst_weight, bool lr_split);
     MwStatus seek_media_frame(int64_t media_frame);
 
@@ -348,6 +349,7 @@ private:
         std::string path_b;
         std::string path_c;
         int64_t i64_a = 0;
+        int64_t i64_b = 0;
         int32_t i32_a = 0;
         float f_a = 0.0f;
         float f_b = 0.0f;

@@ -156,93 +156,114 @@ private:
     bool io_error_ = false;
 };
 
-// Reads 44.1kHz stereo interleaved F32_LE file, downmixes to mono using corr_lr,
-// and resamples to 48kHz mono float.
-MwStatus read_downmix_and_resample_44k_to_48k(const std::string& path_44k,
-                                              double corr_lr,
-                                              const std::atomic<bool>* cancel_flag,
-                                              std::vector<float>* out_48k) {
-    if (path_44k.empty() || out_48k == nullptr) {
-        return MW_ERR_INVALID_ARG;
-    }
-    UniqueFd fd(::open(path_44k.c_str(), O_RDONLY | O_CLOEXEC));
-    if (!fd.valid()) {
-        return MW_ERR_IO_FAILED;
-    }
-    struct stat st{};
-    if (::fstat(fd.get(), &st) != 0 || st.st_size < 0) {
-        return MW_ERR_IO_FAILED;
-    }
-    const uint64_t total_bytes = static_cast<uint64_t>(st.st_size);
-    const uint64_t frame_bytes = 2u * sizeof(float);
-    const uint64_t total_frames_44k = total_bytes / frame_bytes;
-    const uint64_t est_48k = (total_frames_44k * 160u + 146u) / 147u;
-    if (est_48k > kMaxSongSamples48k) {
-        return MW_ERR_SONG_TOO_LONG;
-    }
-
-    // First pass or single-pass dominant channel selection:
-    // If corr_lr < -0.25, accumulate L/R energy to select dominant channel, else average (L+R)*0.5.
-    std::vector<float> stereo_chunk(kChunkReadSamples * 2u);
-    std::vector<float> mono_chunk(kChunkReadSamples);
-    std::vector<float> resampled_chunk;
-    resampled_chunk.reserve((kChunkReadSamples * 160u) / 147u + 64u);
-
-    StereoCorrelationStats corr_stats{};
-    if (corr_lr < -0.25) {
-        // Compute sum_ll and sum_rr over file (full frame-aligned reads).
-        while (true) {
-            if (cancel_flag != nullptr && cancel_flag->load(std::memory_order_acquire)) {
-                return MW_ERR_CANCELLED;
-            }
-            size_t bytes_read = 0u;
-            const size_t max_bytes = stereo_chunk.size() * sizeof(float);
-            while (bytes_read < max_bytes) {
-                const ssize_t n = ::read(fd.get(),
-                                         reinterpret_cast<uint8_t*>(stereo_chunk.data()) + bytes_read,
-                                         max_bytes - bytes_read);
-                if (n > 0) {
-                    bytes_read += static_cast<size_t>(n);
-                } else if (n == 0) {
-                    break;
-                } else if (errno == EINTR) {
-                    continue;
-                } else {
-                    return MW_ERR_IO_FAILED;
-                }
-            }
-            const size_t frames = bytes_read / frame_bytes;
-            if (frames == 0u) {
-                break;
-            }
-            corr_stats.accumulate_interleaved(stereo_chunk.data(), frames);
+// Bounded-memory streaming reader: 44.1kHz stereo F32_LE -> phase-safe mono -> 48kHz float.
+class Stereo44kToMono48kStreamReader {
+public:
+    MwStatus open(const std::string& path_44k,
+                  double corr_lr,
+                  const std::atomic<bool>* cancel_flag) {
+        if (path_44k.empty() || !std::isfinite(corr_lr)) {
+            return MW_ERR_INVALID_ARG;
         }
-        // Force correlation to reflect caller-provided corr_lr if needed.
-        if (corr_stats.sum_ll > 0.0 && corr_stats.sum_rr > 0.0) {
-            corr_stats.sum_lr = corr_lr * std::sqrt(corr_stats.sum_ll * corr_stats.sum_rr);
-        }
-        if (::lseek(fd.get(), 0, SEEK_SET) < 0) {
+        fd_.reset(::open(path_44k.c_str(), O_RDONLY | O_CLOEXEC));
+        if (!fd_.valid()) {
             return MW_ERR_IO_FAILED;
         }
-    } else {
-        corr_stats.sum_ll = 1.0;
-        corr_stats.sum_rr = 1.0;
-        corr_stats.sum_lr = 1.0;
+        struct stat st{};
+        if (::fstat(fd_.get(), &st) != 0 || st.st_size < 0) {
+            return MW_ERR_IO_FAILED;
+        }
+        const uint64_t total_bytes = static_cast<uint64_t>(st.st_size);
+        constexpr uint64_t kFrameBytes = 2u * sizeof(float);
+        const uint64_t total_frames_44k = total_bytes / kFrameBytes;
+        const uint64_t est_48k = (total_frames_44k * 160u + 146u) / 147u;
+        if (est_48k > kMaxSongSamples48k) {
+            return MW_ERR_SONG_TOO_LONG;
+        }
+
+        stereo_chunk_.resize(kChunkReadSamples * 2u);
+        mono_chunk_.resize(kChunkReadSamples);
+        corr_stats_ = StereoCorrelationStats{};
+        if (corr_lr < -0.25) {
+            // O(1)-memory pre-scan so dominant L/R channel remains constant across streamed chunks.
+            while (true) {
+                if (cancel_flag != nullptr && cancel_flag->load(std::memory_order_acquire)) {
+                    return MW_ERR_CANCELLED;
+                }
+                size_t frames = 0u;
+                const MwStatus rd_st = read_stereo_frames(&frames);
+                if (rd_st != MW_OK) {
+                    return rd_st;
+                }
+                if (frames == 0u) {
+                    break;
+                }
+                corr_stats_.accumulate_interleaved(stereo_chunk_.data(), frames);
+            }
+            if (corr_stats_.sum_ll > 0.0 && corr_stats_.sum_rr > 0.0) {
+                corr_stats_.sum_lr = corr_lr * std::sqrt(corr_stats_.sum_ll * corr_stats_.sum_rr);
+            }
+            if (::lseek(fd_.get(), 0, SEEK_SET) < 0) {
+                return MW_ERR_IO_FAILED;
+            }
+        } else {
+            corr_stats_.sum_ll = 1.0;
+            corr_stats_.sum_rr = 1.0;
+            corr_stats_.sum_lr = 1.0;
+        }
+
+        resampler_.init(PolyphaseResampler::Direction::k44100To48000);
+        eof_ = false;
+        return MW_OK;
     }
 
-    PolyphaseResampler resampler(PolyphaseResampler::Direction::k44100To48000);
-    out_48k->clear();
-    out_48k->reserve(static_cast<size_t>(est_48k + 128u));
-
-    while (true) {
+    MwStatus read_next_chunk(const std::atomic<bool>* cancel_flag,
+                             std::vector<float>& out_48k,
+                             bool* out_eof) {
+        out_48k.clear();
+        if (out_eof != nullptr) {
+            *out_eof = false;
+        }
+        if (eof_) {
+            if (out_eof != nullptr) {
+                *out_eof = true;
+            }
+            return MW_OK;
+        }
         if (cancel_flag != nullptr && cancel_flag->load(std::memory_order_acquire)) {
             return MW_ERR_CANCELLED;
         }
+        size_t frames = 0u;
+        const MwStatus rd_st = read_stereo_frames(&frames);
+        if (rd_st != MW_OK) {
+            return rd_st;
+        }
+        if (frames == 0u) {
+            resampler_.flush(out_48k);
+            eof_ = true;
+            if (out_eof != nullptr) {
+                *out_eof = true;
+            }
+            return MW_OK;
+        }
+        for (size_t i = 0u; i < frames * 2u; ++i) {
+            if (!std::isfinite(stereo_chunk_[i])) {
+                stereo_chunk_[i] = 0.0f;
+            }
+        }
+        downmix_stereo_to_mono(stereo_chunk_.data(), frames, corr_stats_, mono_chunk_.data());
+        resampler_.process(mono_chunk_.data(), frames, out_48k);
+        return MW_OK;
+    }
+
+private:
+    MwStatus read_stereo_frames(size_t* out_frames) {
+        constexpr size_t kFrameBytes = 2u * sizeof(float);
         size_t bytes_read = 0u;
-        const size_t max_bytes = stereo_chunk.size() * sizeof(float);
+        const size_t max_bytes = stereo_chunk_.size() * sizeof(float);
         while (bytes_read < max_bytes) {
-            const ssize_t n = ::read(fd.get(),
-                                     reinterpret_cast<uint8_t*>(stereo_chunk.data()) + bytes_read,
+            const ssize_t n = ::read(fd_.get(),
+                                     reinterpret_cast<uint8_t*>(stereo_chunk_.data()) + bytes_read,
                                      max_bytes - bytes_read);
             if (n > 0) {
                 bytes_read += static_cast<size_t>(n);
@@ -254,26 +275,17 @@ MwStatus read_downmix_and_resample_44k_to_48k(const std::string& path_44k,
                 return MW_ERR_IO_FAILED;
             }
         }
-        const size_t frames = bytes_read / frame_bytes;
-        if (frames == 0u) {
-            break;
-        }
-        for (size_t i = 0; i < frames * 2u; ++i) {
-            if (!std::isfinite(stereo_chunk[i])) {
-                stereo_chunk[i] = 0.0f;
-            }
-        }
-        downmix_stereo_to_mono(stereo_chunk.data(), frames, corr_stats, mono_chunk.data());
-        resampled_chunk.clear();
-        resampler.process(mono_chunk.data(), frames, resampled_chunk);
-        out_48k->insert(out_48k->end(), resampled_chunk.begin(), resampled_chunk.end());
+        *out_frames = bytes_read / kFrameBytes;
+        return MW_OK;
     }
 
-    resampled_chunk.clear();
-    resampler.flush(resampled_chunk);
-    out_48k->insert(out_48k->end(), resampled_chunk.begin(), resampled_chunk.end());
-    return MW_OK;
-}
+    UniqueFd fd_;
+    StereoCorrelationStats corr_stats_{};
+    PolyphaseResampler resampler_;
+    std::vector<float> stereo_chunk_;
+    std::vector<float> mono_chunk_;
+    bool eof_ = false;
+};
 
 MwStatus write_float_stream_as_i16_atomic(
     const std::string& out_path,
@@ -344,20 +356,6 @@ MwStatus write_float_stream_as_i16_atomic(
     tmp_guard.committed = true;
     fsync_parent_dir(out_path);
     return MW_OK;
-}
-
-MwStatus write_float_as_i16_atomic(const std::string& out_path,
-                                   const std::vector<float>& samples,
-                                   bool apply_limiter) {
-    return write_float_stream_as_i16_atomic(
-        out_path,
-        apply_limiter,
-        [&](const std::function<MwStatus(const float*, size_t)>& emit) -> MwStatus {
-            if (samples.empty()) {
-                return MW_OK;
-            }
-            return emit(samples.data(), samples.size());
-        });
 }
 
 }  // namespace
@@ -569,6 +567,7 @@ MwStatus finalize_separated_stems(uint64_t job_id,
                                   int64_t* out_total_samples_48k) {
     if (job_id == 0u || vocals_44k_path.empty() || out_dir_path.empty() ||
         out_total_samples_48k == nullptr ||
+        (no_vocals_44k_path.empty() && orig_44k_path.empty()) ||
         (source_type != MW_SOURCE_UMXHQ_VOCALS && source_type != MW_SOURCE_HTDEMUCS_VOCALS) ||
         !std::isfinite(corr_lr)) {
         return MW_ERR_INVALID_ARG;
@@ -581,17 +580,36 @@ MwStatus finalize_separated_stems(uint64_t job_id,
         return lease_st;
     }
 
-    std::vector<float> vocal_48k;
-    MwStatus st = read_downmix_and_resample_44k_to_48k(
-        vocals_44k_path, corr_lr, lease.cancel_flag.get(), &vocal_48k);
-    if (st != MW_OK) {
-        return st;
-    }
-    lease.progress_pct->store(35, std::memory_order_release);
-
-    const size_t vocal_total_samples = vocal_48k.size();
+    // Stream vocals 44.1kHz -> 48kHz directly into ref_vocal.pcm without full-song buffering.
+    size_t vocal_total_samples = 0u;
     const std::string ref_vocal_out = out_dir_path + "/ref_vocal.pcm";
-    st = write_float_as_i16_atomic(ref_vocal_out, vocal_48k, false);
+    MwStatus st = write_float_stream_as_i16_atomic(
+        ref_vocal_out,
+        false,
+        [&](const std::function<MwStatus(const float*, size_t)>& emit) -> MwStatus {
+            Stereo44kToMono48kStreamReader vocal_reader;
+            MwStatus rd_st = vocal_reader.open(vocals_44k_path, corr_lr, lease.cancel_flag.get());
+            if (rd_st != MW_OK) {
+                return rd_st;
+            }
+            std::vector<float> chunk_48k;
+            chunk_48k.reserve((kChunkReadSamples * 160u) / 147u + 128u);
+            bool eof = false;
+            while (!eof) {
+                rd_st = vocal_reader.read_next_chunk(lease.cancel_flag.get(), chunk_48k, &eof);
+                if (rd_st != MW_OK) {
+                    return rd_st;
+                }
+                if (!chunk_48k.empty()) {
+                    const MwStatus em_st = emit(chunk_48k.data(), chunk_48k.size());
+                    if (em_st != MW_OK) {
+                        return em_st;
+                    }
+                    vocal_total_samples += chunk_48k.size();
+                }
+            }
+            return MW_OK;
+        });
     if (st != MW_OK) {
         return st;
     }
@@ -599,61 +617,111 @@ MwStatus finalize_separated_stems(uint64_t job_id,
 
     const std::string inst_out = out_dir_path + "/inst.pcm";
     if (!no_vocals_44k_path.empty()) {
-        // Release vocal_48k immediately before allocating no_vocals_48k to halve peak RSS.
-        std::vector<float>().swap(vocal_48k);
-        std::vector<float> no_vocals_48k;
-        st = read_downmix_and_resample_44k_to_48k(
-            no_vocals_44k_path, corr_lr, lease.cancel_flag.get(), &no_vocals_48k);
-        if (st != MW_OK) {
-            return st;
-        }
-        lease.progress_pct->store(85, std::memory_order_release);
-        st = write_float_as_i16_atomic(inst_out, no_vocals_48k, true);
-        std::vector<float>().swap(no_vocals_48k);
-        if (st != MW_OK) {
-            return st;
-        }
-    } else if (!orig_44k_path.empty()) {
-        std::vector<float> orig_48k;
-        st = read_downmix_and_resample_44k_to_48k(
-            orig_44k_path, corr_lr, lease.cancel_flag.get(), &orig_48k);
-        if (st != MW_OK) {
-            return st;
-        }
-        if (lease.cancel_flag->load(std::memory_order_acquire)) {
-            return MW_ERR_CANCELLED;
-        }
-        const size_t common_len = std::min(orig_48k.size(), vocal_48k.size());
-        VocalSubtractor subtractor;
-        // Stream subtracted 1-second chunks directly into atomic int16 writer without
-        // allocating a third full-song float buffer (saves ~115MB + ~58MB on 10-min songs).
+        // Stream htdemucs no_vocals 44.1kHz -> 48kHz directly into inst.pcm with -1 dBFS limiter.
         st = write_float_stream_as_i16_atomic(
             inst_out,
-            false,
+            true,
             [&](const std::function<MwStatus(const float*, size_t)>& emit) -> MwStatus {
-                MwStatus stream_st = MW_OK;
-                const bool ok = subtractor.process_streaming(
-                    orig_48k.data(),
-                    vocal_48k.data(),
-                    common_len,
-                    [&](const float* chunk, size_t len) -> bool {
-                        if (lease.cancel_flag->load(std::memory_order_acquire)) {
-                            stream_st = MW_ERR_CANCELLED;
-                            return false;
+                Stereo44kToMono48kStreamReader inst_reader;
+                MwStatus rd_st = inst_reader.open(no_vocals_44k_path, corr_lr, lease.cancel_flag.get());
+                if (rd_st != MW_OK) {
+                    return rd_st;
+                }
+                std::vector<float> chunk_48k;
+                chunk_48k.reserve((kChunkReadSamples * 160u) / 147u + 128u);
+                bool eof = false;
+                while (!eof) {
+                    rd_st = inst_reader.read_next_chunk(lease.cancel_flag.get(), chunk_48k, &eof);
+                    if (rd_st != MW_OK) {
+                        return rd_st;
+                    }
+                    if (!chunk_48k.empty()) {
+                        const MwStatus em_st = emit(chunk_48k.data(), chunk_48k.size());
+                        if (em_st != MW_OK) {
+                            return em_st;
                         }
-                        stream_st = emit(chunk, len);
-                        return stream_st == MW_OK;
-                    });
-                return ok ? MW_OK : (stream_st != MW_OK ? stream_st : MW_ERR_IO_FAILED);
+                    }
+                }
+                return MW_OK;
             });
-        std::vector<float>().swap(orig_48k);
-        std::vector<float>().swap(vocal_48k);
         lease.progress_pct->store(85, std::memory_order_release);
         if (st != MW_OK) {
             return st;
         }
     } else {
-        std::vector<float>().swap(vocal_48k);
+        // umxhq fallback: stream orig & vocal 44.1kHz -> 48kHz in lockstep through stateful VocalSubtractor.
+        st = write_float_stream_as_i16_atomic(
+            inst_out,
+            false,
+            [&](const std::function<MwStatus(const float*, size_t)>& emit) -> MwStatus {
+                Stereo44kToMono48kStreamReader orig_reader;
+                MwStatus rd_st = orig_reader.open(orig_44k_path, corr_lr, lease.cancel_flag.get());
+                if (rd_st != MW_OK) {
+                    return rd_st;
+                }
+                Stereo44kToMono48kStreamReader vocal_reader;
+                rd_st = vocal_reader.open(vocals_44k_path, corr_lr, lease.cancel_flag.get());
+                if (rd_st != MW_OK) {
+                    return rd_st;
+                }
+
+                VocalSubtractor subtractor;
+                subtractor.begin_stream();
+                MwStatus stream_st = MW_OK;
+                auto sink = [&](const float* chunk, size_t len) -> bool {
+                    if (lease.cancel_flag->load(std::memory_order_acquire)) {
+                        stream_st = MW_ERR_CANCELLED;
+                        return false;
+                    }
+                    stream_st = emit(chunk, len);
+                    return stream_st == MW_OK;
+                };
+
+                std::vector<float> orig_fifo;
+                std::vector<float> vocal_fifo;
+                std::vector<float> tmp_chunk;
+                tmp_chunk.reserve((kChunkReadSamples * 160u) / 147u + 128u);
+                bool orig_eof = false;
+                bool vocal_eof = false;
+
+                while (true) {
+                    if (orig_fifo.empty() && !orig_eof) {
+                        rd_st = orig_reader.read_next_chunk(lease.cancel_flag.get(), tmp_chunk, &orig_eof);
+                        if (rd_st != MW_OK) {
+                            return rd_st;
+                        }
+                        orig_fifo.insert(orig_fifo.end(), tmp_chunk.begin(), tmp_chunk.end());
+                    }
+                    if (vocal_fifo.empty() && !vocal_eof) {
+                        rd_st = vocal_reader.read_next_chunk(lease.cancel_flag.get(), tmp_chunk, &vocal_eof);
+                        if (rd_st != MW_OK) {
+                            return rd_st;
+                        }
+                        vocal_fifo.insert(vocal_fifo.end(), tmp_chunk.begin(), tmp_chunk.end());
+                    }
+                    const size_t avail = std::min(orig_fifo.size(), vocal_fifo.size());
+                    if (avail == 0u) {
+                        if (orig_eof || vocal_eof) {
+                            break;
+                        }
+                        continue;
+                    }
+                    if (!subtractor.push_stream(orig_fifo.data(), vocal_fifo.data(), avail, sink)) {
+                        return stream_st != MW_OK ? stream_st : MW_ERR_IO_FAILED;
+                    }
+                    orig_fifo.erase(orig_fifo.begin(), orig_fifo.begin() + static_cast<std::ptrdiff_t>(avail));
+                    vocal_fifo.erase(vocal_fifo.begin(), vocal_fifo.begin() + static_cast<std::ptrdiff_t>(avail));
+                }
+
+                if (!subtractor.finish_stream(sink)) {
+                    return stream_st != MW_OK ? stream_st : MW_ERR_IO_FAILED;
+                }
+                return MW_OK;
+            });
+        lease.progress_pct->store(85, std::memory_order_release);
+        if (st != MW_OK) {
+            return st;
+        }
     }
 
     *out_total_samples_48k = static_cast<int64_t>(vocal_total_samples);
@@ -979,6 +1047,7 @@ MwStatus AudioEngineSession::run_calibration_phase_on_control(int32_t phase, flo
     captured.reserve(capture_target_samples);
     std::array<int16_t, 2048> tmp_i16{};
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+    bool timed_out = false;
 
     while (captured.size() < capture_target_samples &&
            !shutdown_started_.load(std::memory_order_acquire) &&
@@ -991,6 +1060,7 @@ MwStatus AudioEngineSession::run_calibration_phase_on_control(int32_t phase, flo
             }
         } else {
             if (std::chrono::steady_clock::now() >= deadline) {
+                timed_out = true;
                 break;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
@@ -1008,7 +1078,7 @@ MwStatus AudioEngineSession::run_calibration_phase_on_control(int32_t phase, flo
         return MW_ERR_CANCELLED;
     }
     if (captured.size() < capture_target_samples) {
-        return MW_ERR_AUDIO_DISCONNECTED;
+        return timed_out ? MW_ERR_AUDIO_TIMEOUT : MW_ERR_AUDIO_DISCONNECTED;
     }
 
     std::vector<float> analysis_48k;
@@ -1116,8 +1186,10 @@ MwStatus AudioEngineSession::stop_and_finalize(int64_t out_counts[4], float out_
 MwStatus AudioEngineSession::start_compare(const std::string& inst_pcm_path,
                                            const std::string& ref_vocal_pcm_path,
                                            const std::string& user_pcm_path,
-                                           int64_t start_media_frame) {
-    if (inst_pcm_path.empty() || user_pcm_path.empty() || start_media_frame < 0) {
+                                           int64_t start_media_frame,
+                                           int64_t user_frame_offset) {
+    if (inst_pcm_path.empty() || user_pcm_path.empty() ||
+        start_media_frame < 0 || user_frame_offset < 0) {
         return MW_ERR_INVALID_ARG;
     }
     Command cmd{};
@@ -1126,6 +1198,7 @@ MwStatus AudioEngineSession::start_compare(const std::string& inst_pcm_path,
     cmd.path_b = ref_vocal_pcm_path;
     cmd.path_c = user_pcm_path;
     cmd.i64_a = start_media_frame;
+    cmd.i64_b = user_frame_offset;
     return submit_sync(std::move(cmd));
 }
 
@@ -1475,10 +1548,18 @@ MwStatus AudioEngineSession::handle_command(const Command& cmd) {
 
             const int32_t start_st = backend_->start();
             if (start_st != MW_OK) {
-                dsp_active_.store(false, std::memory_order_release);
                 playback_active_.store(false, std::memory_order_release);
-                record_to_disk_.store(false, std::memory_order_release);
                 backend_->close();
+                dsp_active_.store(false, std::memory_order_release);
+                dsp_cv_.notify_all();
+                {
+                    std::unique_lock<std::mutex> dlock(dsp_mu_);
+                    dsp_cv_.wait(dlock, [this]() {
+                        return dsp_drain_done_.load(std::memory_order_acquire) ||
+                               worker_stop_.load(std::memory_order_acquire);
+                    });
+                }
+                record_to_disk_.store(false, std::memory_order_release);
                 close_user_pcm_file(false);
                 mixer_.close_all();
                 session_state_.store(static_cast<uint8_t>(SessionState::Idle), std::memory_order_release);
@@ -1505,7 +1586,7 @@ MwStatus AudioEngineSession::handle_command(const Command& cmd) {
                     return MW_ERR_IO_FAILED;
                 }
             }
-            if (mixer_.open_track_file(PlaybackMixer::kUser, cmd.path_c.c_str(), 0) != MW_OK) {
+            if (mixer_.open_track_file(PlaybackMixer::kUser, cmd.path_c.c_str(), cmd.i64_b) != MW_OK) {
                 mixer_.close_all();
                 return MW_ERR_IO_FAILED;
             }
@@ -1938,7 +2019,11 @@ void AudioEngineSession::emit_48k_samples(const float* ptr, size_t n, bool disco
             for (size_t i = 0; i < batch; ++i) {
                 chunk_i16[i] = clamp_float_to_i16(ptr[pos + i]);
             }
-            user_pcm_spsc_.push(chunk_i16.data(), batch);
+            const size_t pushed = user_pcm_spsc_.push(chunk_i16.data(), batch);
+            if (pushed < batch) {
+                discontinuity_samples_48k_ += static_cast<int64_t>(batch - pushed);
+                current_hop_discontinuity_ = true;
+            }
             pos += batch;
         }
     }
@@ -2035,6 +2120,7 @@ void AudioEngineSession::flush_user_pcm_buffer_locked(bool do_fsync) noexcept {
 void AudioEngineSession::io_thread_main() {
     std::array<int16_t, 2048> tmp{};
     bool eof_notified = false;
+    bool io_error_notified = false;
 
     while (!io_stop_.load(std::memory_order_acquire)) {
         bool did_work = false;
@@ -2042,26 +2128,30 @@ void AudioEngineSession::io_thread_main() {
         if (playback_active_.load(std::memory_order_acquire)) {
             mixer_.service_io();
             if (mixer_.has_io_error()) {
-                if (!eof_notified) {
-                    eof_notified = true;
+                if (!io_error_notified) {
+                    io_error_notified = true;
                     Command cmd{};
                     cmd.type = CmdType::InternalBackendError;
                     cmd.i32_a = MW_ERR_IO_FAILED;
                     cmd.i64_a = static_cast<int64_t>(stream_generation_.load(std::memory_order_acquire));
                     submit_async(std::move(cmd));
                 }
-            } else if (mixer_.is_eof()) {
-                if (!eof_notified) {
-                    eof_notified = true;
-                    Command cmd{};
-                    cmd.type = CmdType::InternalEof;
-                    submit_async(std::move(cmd));
-                }
             } else {
-                eof_notified = false;
+                io_error_notified = false;
+                if (mixer_.is_eof()) {
+                    if (!eof_notified) {
+                        eof_notified = true;
+                        Command cmd{};
+                        cmd.type = CmdType::InternalEof;
+                        submit_async(std::move(cmd));
+                    }
+                } else {
+                    eof_notified = false;
+                }
             }
         } else {
             eof_notified = false;
+            io_error_notified = false;
         }
 
         if (record_to_disk_.load(std::memory_order_acquire)) {

@@ -37,6 +37,8 @@ enum class SeparationThermalAction {
 interface SeparationPauseController {
     fun pauseReasonOrNull(): PauseReason?
     fun onSeparationStopped() {}
+    fun onNativeJobChanged(nativeJobId: Long) {}
+    fun onActiveHolderChanged(holder: OrtSessionHolder?) {}
 }
 
 fun interface ThermalThrottleAdvisor {
@@ -272,10 +274,12 @@ class SeparationOrchestrator(
 
                 var holder = sessionHolderFactory(manifest)
                 activeHolder = holder
+                pauseController.onActiveHolderChanged(holder)
                 val openResult = holder.open(currentThermalMode)
                 if (openResult is SeparationOpenResult.Rejected) {
                     holder.close()
                     activeHolder = null
+                    pauseController.onActiveHolderChanged(null)
                     return SeparationOutcome.Failed(
                         statusCode = openResult.statusCode,
                         message = openResult.reason,
@@ -577,44 +581,50 @@ class SeparationOrchestrator(
                                 }
                             }
 
-                            // Thermal LIGHT pacing & 1-thread degradation per DD-5 §6.
+                            // Thermal LIGHT pacing & thread-count switching per DD-5 §6 (both NORMAL<->LIGHT).
                             val thermalAction = thermalAdvisor.currentAction()
-                            if (thermalAction == SeparationThermalAction.LIGHT) {
-                                if (currentThermalMode == SeparationThermalMode.NORMAL) {
-                                    val vocalsTailBackup = holder.exportOlaTail(0)
-                                    val noVocalsTailBackup = if (manifest.sourceType == 2) {
-                                        holder.exportOlaTail(1)
-                                    } else {
-                                        null
-                                    }
-                                    holder.close()
-                                    activeHolder = null
-
-                                    val lightHolder = sessionHolderFactory(manifest)
-                                    activeHolder = lightHolder
-                                    holder = lightHolder
-                                    val lightOpen = lightHolder.open(SeparationThermalMode.LIGHT)
-                                    if (lightOpen is SeparationOpenResult.Rejected) {
-                                        lightHolder.close()
-                                        activeHolder = null
-                                        return SeparationOutcome.Failed(
-                                            statusCode = lightOpen.statusCode,
-                                            message = lightOpen.reason,
-                                            recommendUmxhqFallback = lightOpen.statusCode == MwStatus.ERR_OUT_OF_MEMORY &&
-                                                manifest.sourceType == 2,
-                                        )
-                                    }
-                                    lightHolder.importOlaTail(0, vocalsTailBackup)
-                                    if (manifest.sourceType == 2 && noVocalsTailBackup != null) {
-                                        lightHolder.importOlaTail(1, noVocalsTailBackup)
-                                    }
-                                    currentThermalMode = SeparationThermalMode.LIGHT
+                            val targetThermalMode = when (thermalAction) {
+                                SeparationThermalAction.LIGHT -> SeparationThermalMode.LIGHT
+                                SeparationThermalAction.NORMAL -> SeparationThermalMode.NORMAL
+                                else -> null
+                            }
+                            if (targetThermalMode != null && targetThermalMode != currentThermalMode) {
+                                val vocalsTailBackup = holder.exportOlaTail(0)
+                                val noVocalsTailBackup = if (manifest.sourceType == 2) {
+                                    holder.exportOlaTail(1)
+                                } else {
+                                    null
                                 }
+                                holder.close()
+                                activeHolder = null
+                                pauseController.onActiveHolderChanged(null)
+
+                                val nextHolder = sessionHolderFactory(manifest)
+                                activeHolder = nextHolder
+                                holder = nextHolder
+                                pauseController.onActiveHolderChanged(nextHolder)
+                                val reopenResult = nextHolder.open(targetThermalMode)
+                                if (reopenResult is SeparationOpenResult.Rejected) {
+                                    nextHolder.close()
+                                    activeHolder = null
+                                    pauseController.onActiveHolderChanged(null)
+                                    return SeparationOutcome.Failed(
+                                        statusCode = reopenResult.statusCode,
+                                        message = reopenResult.reason,
+                                        recommendUmxhqFallback = reopenResult.statusCode == MwStatus.ERR_OUT_OF_MEMORY &&
+                                            manifest.sourceType == 2,
+                                    )
+                                }
+                                nextHolder.importOlaTail(0, vocalsTailBackup)
+                                if (manifest.sourceType == 2 && noVocalsTailBackup != null) {
+                                    nextHolder.importOlaTail(1, noVocalsTailBackup)
+                                }
+                                currentThermalMode = targetThermalMode
+                            }
+                            if (thermalAction == SeparationThermalAction.LIGHT) {
                                 val cooldownMs = ceil(chunkDurationMs * LIGHT_DELAY_RATIO).toLong()
                                     .coerceAtLeast(LIGHT_MIN_DELAY_MS)
                                 delay(cooldownMs)
-                            } else if (thermalAction == SeparationThermalAction.NORMAL) {
-                                currentThermalMode = SeparationThermalMode.NORMAL
                             }
 
                             chunkIdx += 1
@@ -633,6 +643,7 @@ class SeparationOrchestrator(
                 // Release ORT session before native streaming finalization.
                 holder.close()
                 activeHolder = null
+                pauseController.onActiveHolderChanged(null)
 
                 if (pauseController.pauseReasonOrNull() == PauseReason.TIMEOUT) {
                     return SeparationOutcome.Paused(PauseReason.TIMEOUT, lastSavedCheckpoint)
@@ -722,6 +733,7 @@ class SeparationOrchestrator(
             try {
                 activeHolder?.close()
             } finally {
+                pauseController.onActiveHolderChanged(null)
                 pauseController.onSeparationStopped()
             }
         }
@@ -764,16 +776,21 @@ class SeparationOrchestrator(
         }
 
         val outTotalSamples48k = LongArray(1)
-        val status = audioEngine.finalizeSeparatedStems(
-            jobId = request.jobId,
-            orig44kPath = origPath,
-            vocals44kPath = vocalsPath,
-            noVocals44kPath = noVocalsPath,
-            sourceType = manifest.sourceType,
-            corrLr = corrLr,
-            outDirPath = outDir.absolutePath,
-            outTotalSamples48k = outTotalSamples48k,
-        )
+        pauseController.onNativeJobChanged(request.jobId)
+        val status = try {
+            audioEngine.finalizeSeparatedStems(
+                jobId = request.jobId,
+                orig44kPath = origPath,
+                vocals44kPath = vocalsPath,
+                noVocals44kPath = noVocalsPath,
+                sourceType = manifest.sourceType,
+                corrLr = corrLr,
+                outDirPath = outDir.absolutePath,
+                outTotalSamples48k = outTotalSamples48k,
+            )
+        } finally {
+            pauseController.onNativeJobChanged(0L)
+        }
         if (status != MwStatus.OK) {
             if (status == MwStatus.ERR_CANCELLED) {
                 val reason = pauseController.pauseReasonOrNull() ?: PauseReason.USER_PAUSE

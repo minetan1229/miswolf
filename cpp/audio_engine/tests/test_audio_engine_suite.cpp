@@ -522,6 +522,73 @@ void run_offline_jobs_and_take() {
     REQUIRE(std::filesystem::exists(tmp / "ref_vocal.pcm"));
     REQUIRE(std::filesystem::exists(tmp / "inst.pcm"));
 
+    // 3b. finalize_separated_stems rejects both accompaniment paths empty
+    int64_t empty_48k = 0;
+    REQUIRE(miswolf::finalize_separated_stems(
+                9031u, "", vocals_44k.string(), "",
+                miswolf::MW_SOURCE_UMXHQ_VOCALS, 0.95, tmp.string(), &empty_48k) == miswolf::MW_ERR_INVALID_ARG);
+
+    // 3c. finalize_separated_stems with corr_lr < -0.25 (dominant channel pre-scan + lseek)
+    const size_t n44_long = 110250u;  // 2.5s @ 44.1kHz -> ~120,000 samples @ 48kHz (3 chunks)
+    std::vector<float> stereo_vocal_long(n44_long * 2u);
+    std::vector<float> stereo_orig_long(n44_long * 2u);
+    for (size_t i = 0; i < n44_long; ++i) {
+        const float v = static_cast<float>(0.30 * std::sin(2.0 * kPi * 330.0 * static_cast<double>(i) / 44100.0));
+        const float inst = static_cast<float>(0.22 * std::sin(2.0 * kPi * 110.0 * static_cast<double>(i) / 44100.0));
+        stereo_vocal_long[2 * i] = v;
+        stereo_vocal_long[2 * i + 1] = -0.5f * v;  // inverted weaker R
+        stereo_orig_long[2 * i] = v + inst;
+        stereo_orig_long[2 * i + 1] = -0.5f * (v + inst);
+    }
+    const auto vocals_long_path = tmp / "vocals_long_44k.f32";
+    const auto orig_long_path = tmp / "orig_long_44k.f32";
+    write_f32_file(vocals_long_path, stereo_vocal_long);
+    write_f32_file(orig_long_path, stereo_orig_long);
+    const auto out_long_dir = tmp / "out_long";
+    std::filesystem::create_directories(out_long_dir);
+    int64_t total_long_48k = 0;
+    REQUIRE(miswolf::finalize_separated_stems(
+                9032u, orig_long_path.string(), vocals_long_path.string(), "",
+                miswolf::MW_SOURCE_UMXHQ_VOCALS, -0.80, out_long_dir.string(), &total_long_48k) == miswolf::MW_OK);
+    REQUIRE(total_long_48k >= 119800 && total_long_48k <= 120200);
+    REQUIRE(std::filesystem::file_size(out_long_dir / "ref_vocal.pcm") == static_cast<uintmax_t>(total_long_48k) * sizeof(int16_t));
+    REQUIRE(std::filesystem::file_size(out_long_dir / "inst.pcm") == static_cast<uintmax_t>(total_long_48k) * sizeof(int16_t));
+
+    // 3d. VocalSubtractor stateful streaming parity vs process_full over 2.5s (multi-chunk OLA + EMA)
+    {
+        const size_t n48 = 120000u;
+        std::vector<float> mix48(n48);
+        std::vector<float> voc48(n48);
+        for (size_t i = 0; i < n48; ++i) {
+            const float v = static_cast<float>(0.28 * std::sin(2.0 * kPi * 440.0 * static_cast<double>(i) / 48000.0));
+            const float b = static_cast<float>(0.20 * std::sin(2.0 * kPi * 130.0 * static_cast<double>(i) / 48000.0));
+            voc48[i] = v;
+            mix48[i] = v + b;
+        }
+        miswolf::VocalSubtractor ref_sub;
+        std::vector<float> ref_out;
+        ref_sub.process_full(mix48.data(), voc48.data(), n48, ref_out);
+
+        miswolf::VocalSubtractor stream_sub;
+        std::vector<float> stream_out;
+        stream_out.reserve(n48);
+        stream_sub.begin_stream();
+        auto collect = [&](const float* data, size_t len) -> bool {
+            stream_out.insert(stream_out.end(), data, data + len);
+            return true;
+        };
+        const size_t step = 7777u;  // intentionally non-aligned chunk size
+        for (size_t pos = 0; pos < n48; pos += step) {
+            const size_t take = std::min(step, n48 - pos);
+            REQUIRE(stream_sub.push_stream(mix48.data() + pos, voc48.data() + pos, take, collect));
+        }
+        REQUIRE(stream_sub.finish_stream(collect));
+        REQUIRE(stream_out.size() == ref_out.size());
+        for (size_t i = 0; i < n48; ++i) {
+            REQUIRE(stream_out[i] == ref_out[i]);
+        }
+    }
+
     // 4. SingSolo -> PendingTakeAccumulator move-out fast path + offline fallback
     auto mock_uptr = std::make_unique<miswolf::MockAudioBackend>();
     auto* mock = mock_uptr.get();

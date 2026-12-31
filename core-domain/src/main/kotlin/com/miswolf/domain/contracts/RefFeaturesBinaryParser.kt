@@ -360,7 +360,6 @@ object RefFeaturesBinaryParser {
         val vibratoSpans = ArrayList<VibratoSpan>(s4Cnt.toInt())
         p = s4Off.toInt()
         var prevVibNoteIdx = -1
-        var prevVibStart = -1
         var prevVibEnd = -1
         for (i in 0 until s4Cnt.toInt()) {
             val noteIdx = reader.getU32Le(p).toInt()
@@ -388,7 +387,6 @@ object RefFeaturesBinaryParser {
                 }
             }
             prevVibNoteIdx = noteIdx
-            prevVibStart = st
             prevVibEnd = en
             vibratoSpans.add(VibratoSpan(noteIdx, st, en, rate, ext))
             p += 20
@@ -397,7 +395,6 @@ object RefFeaturesBinaryParser {
         val scoopSpans = ArrayList<ScoopSpan>(s5Cnt.toInt())
         p = s5Off.toInt()
         var prevScoopNoteIdx = -1
-        var prevScoopStart = -1
         for (i in 0 until s5Cnt.toInt()) {
             val noteIdx = reader.getU32Le(p).toInt()
             val st = reader.getU32Le(p + 4).toInt()
@@ -420,7 +417,6 @@ object RefFeaturesBinaryParser {
                 return BinaryParseResult.Failure(MwStatus.ERR_FORMAT_CORRUPT, "Unsorted or duplicate-note scoop spans")
             }
             prevScoopNoteIdx = noteIdx
-            prevScoopStart = st
             scoopSpans.add(ScoopSpan(noteIdx, st, en, depth))
             p += 16
         }

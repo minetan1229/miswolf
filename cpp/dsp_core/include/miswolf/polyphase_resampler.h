@@ -88,6 +88,9 @@ public:
     static constexpr size_t kOlaSamples = 1024u;
     static constexpr size_t kDelayBlockSamples = 512u;
     static constexpr int kMaxDelayLag = 64;
+    static constexpr size_t kLagrangeMargin = 4u;
+    static constexpr size_t kHistoryMargin = static_cast<size_t>(kMaxDelayLag) + kLagrangeMargin;
+    static constexpr size_t kLookaheadSamples = kOlaSamples + kHistoryMargin;
 
     VocalSubtractor();
     void reset() noexcept;
@@ -102,8 +105,25 @@ public:
                            size_t total_samples,
                            const std::function<bool(const float*, size_t)>& sink);
 
+    // Stateful incremental streaming API for bounded-memory file-to-file subtraction.
+    // Produces bit-identical output to process_full while keeping only ~1s + lookahead in RAM.
+    void begin_stream() noexcept;
+    bool push_stream(const float* mix,
+                     const float* vocal,
+                     size_t count,
+                     const std::function<bool(const float*, size_t)>& sink);
+    bool finish_stream(const std::function<bool(const float*, size_t)>& sink);
+
 private:
     float estimate_fractional_delay(const float* mix, const float* vocal, size_t len) noexcept;
+    bool process_single_chunk(const float* mix_chunk,
+                              const float* vocal_buf,
+                              size_t vocal_buf_len,
+                              size_t vocal_base,
+                              size_t chunk_len,
+                              size_t ext_len,
+                              bool has_more,
+                              const std::function<bool(const float*, size_t)>& sink);
 
     Radix2Fft fft_8192_;
     std::vector<float> mr_, mi_, vr_, vi_;
@@ -113,6 +133,10 @@ private:
     std::vector<float> cur_;
     std::vector<float> chunk_out_;
     std::vector<float> shifted_vocal_;
+    std::vector<float> stream_mix_buf_;
+    std::vector<float> stream_vocal_buf_;
+    size_t stream_vocal_hist_len_ = 0u;
+    bool has_prev_tail_ = false;
     float ema_alpha_ = 1.0f;
     bool ema_initialized_ = false;
 };

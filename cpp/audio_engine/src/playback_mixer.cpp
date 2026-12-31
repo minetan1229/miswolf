@@ -131,6 +131,7 @@ int32_t PlaybackMixer::open_track_file(size_t track_index, const char* path, int
         faces_[track_index][f].seek_epoch = 0;
         faces_[track_index][f].is_eof = false;
     }
+    track_eof_rt_[track_index].store(false, std::memory_order_release);
     track_open_atomic_[track_index].store(true, std::memory_order_release);
     all_eof_.store(false, std::memory_order_release);
     return MW_OK;
@@ -160,6 +161,7 @@ int32_t PlaybackMixer::open_track_memory(size_t track_index,
         faces_[track_index][f].seek_epoch = 0;
         faces_[track_index][f].is_eof = false;
     }
+    track_eof_rt_[track_index].store(false, std::memory_order_release);
     track_open_atomic_[track_index].store(true, std::memory_order_release);
     all_eof_.store(false, std::memory_order_release);
     return MW_OK;
@@ -214,7 +216,7 @@ void PlaybackMixer::close_all() noexcept {
     for (size_t t = 0; t < kNumTracks; ++t) {
         active_face_[t] = 0;
         face_cursor_[t] = 0;
-        track_eof_rt_[t] = false;
+        track_eof_rt_[t].store(false, std::memory_order_release);
         last_sample_[t] = 0.0f;
         underrun_ramp_pos_[t] = kUnderrunFadeSamples;
     }
@@ -518,7 +520,7 @@ void PlaybackMixer::sync_seek_epoch_rt(uint64_t latest_epoch, const std::array<b
             faces_[t][new_af].state.store(static_cast<uint32_t>(FaceState::Reading), std::memory_order_release);
             active_face_[t] = new_af;
             face_cursor_[t] = 0u;
-            track_eof_rt_[t] = false;
+            track_eof_rt_[t].store(false, std::memory_order_release);
             underrun_ramp_pos_[t] = kUnderrunFadeSamples;
             // Mark the other face Empty only if it is Ready with a stale epoch (never touch Filling).
             const size_t other = 1u - new_af;
@@ -542,7 +544,7 @@ float PlaybackMixer::read_track_sample_rt(size_t track_idx,
     *out_underrun = false;
     *out_eof = false;
 
-    if (!track_open || track_eof_rt_[track_idx]) {
+    if (!track_open || track_eof_rt_[track_idx].load(std::memory_order_acquire)) {
         *out_eof = true;
         return 0.0f;
     }
@@ -571,7 +573,7 @@ float PlaybackMixer::read_track_sample_rt(size_t track_idx,
             }
         } else {
             if (cur_hit_eof) {
-                track_eof_rt_[track_idx] = true;
+                track_eof_rt_[track_idx].store(true, std::memory_order_release);
                 *out_eof = true;
                 return 0.0f;
             }

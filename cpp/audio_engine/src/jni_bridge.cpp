@@ -383,7 +383,8 @@ Java_com_miswolf_app_nativebridge_NativeBridge_nativeStartCompare(
     jstring inst_pcm_path,
     jstring ref_vocal_pcm_path,
     jstring user_pcm_path,
-    jlong start_media_frame) {
+    jlong start_media_frame,
+    jlong user_frame_offset) {
     try {
         if (inst_pcm_path == nullptr || user_pcm_path == nullptr) {
             return miswolf::MW_ERR_INVALID_ARG;
@@ -401,7 +402,11 @@ Java_com_miswolf_app_nativebridge_NativeBridge_nativeStartCompare(
             return miswolf::MW_ERR_INVALID_ARG;
         }
         return static_cast<jint>(session->start_compare(
-            inst_path, ref_path, user_path, static_cast<int64_t>(start_media_frame)));
+            inst_path,
+            ref_path,
+            user_path,
+            static_cast<int64_t>(start_media_frame),
+            static_cast<int64_t>(user_frame_offset)));
     } catch (...) {
         return miswolf::MW_ERR_INTERNAL;
     }

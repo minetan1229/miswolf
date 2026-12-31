@@ -909,7 +909,7 @@ void extract_nuances(uint32_t frame_count,
                 }
             }
 
-            if (valid && conv_streak >= 3u && t0 >= su + 5u) {
+            if (valid && conv_streak >= 3u && t0 >= su + 5u && t0 > n.start_frame) {
                 best_scoop.note_index = static_cast<uint32_t>(ni);
                 best_scoop.start_frame = su;
                 best_scoop.end_frame = t0;
@@ -1489,6 +1489,7 @@ MwStatus IncrementalTakeAccumulator::finalize(const ExtractConfig& cfg,
     out->guide_notes = std::move(guide_notes);
     out->vibrato_spans = std::move(vibratos);
     out->scoop_spans = std::move(scoops);
+    reset();
 
     report_progress(progress_pct, 100);
     return MW_OK;
