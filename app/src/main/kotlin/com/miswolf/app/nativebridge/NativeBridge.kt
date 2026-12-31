@@ -143,6 +143,7 @@ object NativeBridge {
         refVocalPcmPath: String,
         userPcmPath: String,
         startMediaFrame: Long,
+        userFrameOffset: Long = 0L,
     ): Int
 
     @JvmStatic
@@ -242,6 +243,7 @@ interface AudioEngineGateway {
         refVocalPcmPath: String,
         userPcmPath: String,
         startMediaFrame: Long,
+        userFrameOffset: Long = 0L,
     ): Int
     fun setCompareMix(
         handle: Long,
@@ -380,6 +382,7 @@ class NativeAudioEngineGateway : AudioEngineGateway {
         refVocalPcmPath: String,
         userPcmPath: String,
         startMediaFrame: Long,
+        userFrameOffset: Long,
     ): Int {
         if (!NativeBridge.ensureLoaded()) return MwStatus.ERR_AUDIO_OPEN_FAILED
         if (!isValidPath(instPcmPath) || !isValidPath(refVocalPcmPath) || !isValidPath(userPcmPath)) {
@@ -391,6 +394,7 @@ class NativeAudioEngineGateway : AudioEngineGateway {
             refVocalPcmPath,
             userPcmPath,
             startMediaFrame,
+            userFrameOffset,
         )
     }
 

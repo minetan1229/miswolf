@@ -292,7 +292,7 @@ private:
     // RT-thread-only playback cursors & DSP state.
     std::array<size_t, kNumTracks> active_face_{};
     std::array<size_t, kNumTracks> face_cursor_{};
-    std::array<bool, kNumTracks> track_eof_rt_{};
+    std::array<std::atomic<bool>, kNumTracks> track_eof_rt_{};
     std::array<float, kNumTracks> last_sample_{};
     std::array<size_t, kNumTracks> underrun_ramp_pos_{kUnderrunFadeSamples,
                                                       kUnderrunFadeSamples,

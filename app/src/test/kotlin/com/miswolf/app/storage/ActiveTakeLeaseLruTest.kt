@@ -445,6 +445,7 @@ class ActiveTakeLeaseLruTest {
             refVocalPcmPath: String,
             userPcmPath: String,
             startMediaFrame: Long,
+            userFrameOffset: Long,
         ): Int = MwStatus.OK
         override fun setCompareMix(
             handle: Long,
