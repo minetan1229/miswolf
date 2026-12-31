@@ -149,6 +149,22 @@ data class MiswolfStroke(
     val markerTriangle: Dp = 6.dp,
 )
 
+@Immutable
+data class MiswolfStartup(
+    val stageWidth: Dp = 156.dp,
+    val stageHeight: Dp = 56.dp,
+    val barWidth: Dp = 40.dp,
+    val barHeight: Dp = 14.dp,
+    val barHorizontalPadding: Dp = 4.dp,
+    val barStepGapX: Dp = 14.dp,
+    val barStepRiseY: Dp = 13.dp,
+    val barTopOffset: Dp = 8.dp,
+    val barBorderWidth: Dp = 2.dp,
+    val playheadWidth: Dp = 2.dp,
+    val playheadInsetY: Dp = 2.dp,
+    val wordmarkGap: Dp = 18.dp,
+)
+
 val LocalMiswolfColors = staticCompositionLocalOf { MiswolfColors() }
 val LocalMiswolfTypography = staticCompositionLocalOf { MiswolfTypography() }
 val LocalMiswolfSpacing = staticCompositionLocalOf { MiswolfSpacing() }
@@ -156,6 +172,7 @@ val LocalMiswolfRadius = staticCompositionLocalOf { MiswolfRadius() }
 val LocalMiswolfHeights = staticCompositionLocalOf { MiswolfHeights() }
 val LocalMiswolfIconSize = staticCompositionLocalOf { MiswolfIconSize() }
 val LocalMiswolfStroke = staticCompositionLocalOf { MiswolfStroke() }
+val LocalMiswolfStartup = staticCompositionLocalOf { MiswolfStartup() }
 
 object MiswolfTokens {
     val colors: MiswolfColors
@@ -192,6 +209,11 @@ object MiswolfTokens {
         @Composable
         @ReadOnlyComposable
         get() = LocalMiswolfStroke.current
+
+    val startup: MiswolfStartup
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalMiswolfStartup.current
 }
 
 private fun MiswolfColors.toMaterialColorScheme() = lightColorScheme(
@@ -235,6 +257,7 @@ fun MiswolfTheme(
     val heights = MiswolfHeights()
     val iconSize = MiswolfIconSize()
     val stroke = MiswolfStroke()
+    val startup = MiswolfStartup()
 
     CompositionLocalProvider(
         LocalMiswolfColors provides colors,
@@ -244,6 +267,7 @@ fun MiswolfTheme(
         LocalMiswolfHeights provides heights,
         LocalMiswolfIconSize provides iconSize,
         LocalMiswolfStroke provides stroke,
+        LocalMiswolfStartup provides startup,
     ) {
         MaterialTheme(
             colorScheme = colors.toMaterialColorScheme(),

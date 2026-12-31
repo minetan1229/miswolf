@@ -14,6 +14,13 @@
 #include <cstring>
 #include <functional>
 
+#ifdef __ANDROID__
+#include <android/log.h>
+#define MW_AUDIO_LOGW(...) __android_log_print(ANDROID_LOG_WARN, "MiswolfAudioEngine", __VA_ARGS__)
+#else
+#define MW_AUDIO_LOGW(...) ((void)0)
+#endif
+
 namespace miswolf {
 
 namespace {
@@ -1005,6 +1012,9 @@ MwStatus AudioEngineSession::run_calibration_phase_on_control(int32_t phase, flo
     if (actual_in_sr < 8000 || actual_in_sr > 192000 ||
         (cfg.enable_output &&
          (actual_in_sr != kDefaultAudioSampleRateHz || actual_out_sr != kDefaultAudioSampleRateHz))) {
+        MW_AUDIO_LOGW("Calibration SR mismatch: req=%d in=%d out=%d enable_out=%d",
+                      kDefaultAudioSampleRateHz, actual_in_sr, actual_out_sr,
+                      cfg.enable_output ? 1 : 0);
         backend_->close();
         mixer_.close_all();
         session_state_.store(static_cast<uint8_t>(SessionState::Idle), std::memory_order_release);
@@ -1509,6 +1519,8 @@ MwStatus AudioEngineSession::handle_command(const Command& cmd) {
 
             input_sample_rate_ = backend_->actual_input_sample_rate();
             if (input_sample_rate_ < 8000 || input_sample_rate_ > 192000) {
+                MW_AUDIO_LOGW("Record input SR out of range: req=%d in=%d",
+                              kDefaultAudioSampleRateHz, input_sample_rate_);
                 backend_->close();
                 close_user_pcm_file(false);
                 mixer_.close_all();
@@ -1517,6 +1529,9 @@ MwStatus AudioEngineSession::handle_command(const Command& cmd) {
                 return MW_ERR_AUDIO_OPEN_FAILED;
             }
             if (is_karaoke && backend_->actual_output_sample_rate() != kDefaultAudioSampleRateHz) {
+                MW_AUDIO_LOGW("Karaoke output SR mismatch: req=%d in=%d out=%d",
+                              kDefaultAudioSampleRateHz, input_sample_rate_,
+                              backend_->actual_output_sample_rate());
                 backend_->close();
                 close_user_pcm_file(false);
                 mixer_.close_all();
@@ -1601,6 +1616,8 @@ MwStatus AudioEngineSession::handle_command(const Command& cmd) {
             }
 
             if (backend_->actual_output_sample_rate() != kDefaultAudioSampleRateHz) {
+                MW_AUDIO_LOGW("Compare output SR mismatch: req=%d out=%d",
+                              kDefaultAudioSampleRateHz, backend_->actual_output_sample_rate());
                 backend_->close();
                 mixer_.close_all();
                 session_state_.store(static_cast<uint8_t>(SessionState::Idle), std::memory_order_release);
