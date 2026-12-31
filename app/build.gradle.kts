@@ -29,7 +29,14 @@ if (signingVarsProvided in 1..3) {
     )
 }
 
-val baseVersionCode = 1
+val rawBaseVersionCode = providers.environmentVariable("MISWOLF_BASE_VERSION_CODE").orNull?.trim()
+val baseVersionCode = if (rawBaseVersionCode.isNullOrEmpty()) {
+    1
+} else {
+    rawBaseVersionCode.toIntOrNull()?.takeIf { it > 0 }
+        ?: throw GradleException("MISWOLF_BASE_VERSION_CODE must be a positive integer, got: '$rawBaseVersionCode'")
+}
+val appVersionName = providers.environmentVariable("MISWOLF_VERSION_NAME").orNull?.takeIf { it.isNotBlank() } ?: "0.1.0"
 
 android {
     namespace = "com.miswolf.app"
@@ -41,7 +48,8 @@ android {
         minSdk = 29
         targetSdk = 35
         versionCode = baseVersionCode
-        versionName = "0.1.0"
+        versionName = appVersionName
+        buildConfigField("int", "BASE_VERSION_CODE", "$baseVersionCode")
 
         externalNativeBuild {
             cmake {
@@ -106,6 +114,7 @@ android {
     }
 
     buildFeatures {
+        buildConfig = true
         compose = true
         prefab = true
     }

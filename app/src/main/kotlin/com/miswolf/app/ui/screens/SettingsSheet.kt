@@ -23,6 +23,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
@@ -46,6 +47,8 @@ import com.miswolf.app.ui.state.DeleteTarget
 import com.miswolf.app.ui.state.SettingsUiEvent
 import com.miswolf.app.ui.state.SettingsUiState
 import com.miswolf.app.ui.theme.MiswolfTokens
+import com.miswolf.app.update.AppUpdateState
+import com.miswolf.app.update.UpdateCandidate
 import java.util.Locale
 
 private const val BYTES_PER_MIB = 1024.0 * 1024.0
@@ -62,6 +65,14 @@ fun SettingsSheet(
     onEvent: (SettingsUiEvent) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    currentVersionName: String = "",
+    updateState: AppUpdateState = AppUpdateState.Idle,
+    onCheckForUpdates: () -> Unit = {},
+    onStartUpdate: (UpdateCandidate) -> Unit = {},
+    onDismissUpdate: () -> Unit = {},
+    onOpenInstallPermissionSettings: () -> Unit = {},
+    onConfirmPendingInstall: () -> Unit = {},
+    onOpenManualDownload: (String) -> Unit = {},
 ) {
     val colors = MiswolfTokens.colors
     val typography = MiswolfTokens.typography
@@ -325,6 +336,68 @@ fun SettingsSheet(
                     color = colors.alert,
                 )
             }
+
+            Spacer(modifier = Modifier.height(spacing.sectionGap))
+
+            // Section 4: App Version & Update Check
+            Text(
+                text = "アプリバージョン",
+                style = typography.heading,
+                color = colors.ink,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.semantics { heading() },
+            )
+            Spacer(modifier = Modifier.height(spacing.sm))
+
+            if (currentVersionName.isNotBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = heights.standardMin)
+                        .padding(vertical = spacing.sm),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "現在のバージョン",
+                        style = typography.body,
+                        color = colors.ink,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(modifier = Modifier.width(spacing.sm))
+                    Text(
+                        text = "v$currentVersionName",
+                        style = typography.body.copy(fontFeatureSettings = "tnum"),
+                        color = colors.inkSecondary,
+                        maxLines = 1,
+                    )
+                }
+                HorizontalDivider(thickness = MiswolfTokens.stroke.hairline, color = colors.hairline)
+                Spacer(modifier = Modifier.height(spacing.md))
+            }
+
+            val isUpdateBusy = updateState is AppUpdateState.Checking ||
+                updateState is AppUpdateState.Downloading ||
+                updateState is AppUpdateState.Verifying ||
+                updateState is AppUpdateState.Installing ||
+                updateState is AppUpdateState.NeedsInstallPermission ||
+                updateState is AppUpdateState.AwaitingUserConfirmation
+
+            MiswolfSecondaryButton(
+                text = if (updateState is AppUpdateState.Checking) "確認中..." else "最新バージョンを確認",
+                enabled = !isUpdateBusy,
+                onClick = onCheckForUpdates,
+            )
+
+            UpdateStatusSection(
+                updateState = updateState,
+                onStartUpdate = onStartUpdate,
+                onDismissUpdate = onDismissUpdate,
+                onOpenInstallPermissionSettings = onOpenInstallPermissionSettings,
+                onConfirmPendingInstall = onConfirmPendingInstall,
+                onOpenManualDownload = onOpenManualDownload,
+            )
         }
     }
 }
@@ -428,5 +501,184 @@ private fun formatStorageBytes(bytes: Long): String {
         safe >= BYTES_PER_MIB -> String.format(Locale.ROOT, "%.1f MiB", safe / BYTES_PER_MIB)
         safe >= 1024L -> String.format(Locale.ROOT, "%.0f KiB", safe / 1024.0)
         else -> "$safe B"
+    }
+}
+
+@Composable
+private fun UpdateStatusSection(
+    updateState: AppUpdateState,
+    onStartUpdate: (UpdateCandidate) -> Unit,
+    onDismissUpdate: () -> Unit,
+    onOpenInstallPermissionSettings: () -> Unit,
+    onConfirmPendingInstall: () -> Unit,
+    onOpenManualDownload: (String) -> Unit,
+) {
+    val colors = MiswolfTokens.colors
+    val typography = MiswolfTokens.typography
+    val spacing = MiswolfTokens.spacing
+
+    when (updateState) {
+        AppUpdateState.Idle -> Unit
+
+        is AppUpdateState.Checking -> {
+            Spacer(modifier = Modifier.height(spacing.sm))
+            Text(
+                text = "GitHub Releases で最新バージョンを確認しています...",
+                style = typography.sub,
+                color = colors.inkSecondary,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
+
+        is AppUpdateState.UpToDate -> {
+            Spacer(modifier = Modifier.height(spacing.sm))
+            Text(
+                text = "最新バージョンです（v${updateState.currentVersionName}）。",
+                style = typography.sub,
+                color = colors.inkSecondary,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
+
+        is AppUpdateState.Available -> {
+            val candidate = updateState.candidate
+            Spacer(modifier = Modifier.height(spacing.md))
+            HorizontalDivider(thickness = MiswolfTokens.stroke.hairline, color = colors.brand)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.surface)
+                    .padding(spacing.lg),
+            ) {
+                Text(
+                    text = "新しいバージョン v${candidate.versionName} が利用可能です",
+                    style = typography.heading,
+                    color = colors.ink,
+                    modifier = Modifier.semantics {
+                        heading()
+                        liveRegion = LiveRegionMode.Polite
+                    },
+                )
+                if (candidate.releaseNotes.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(spacing.xs))
+                    Text(
+                        text = candidate.releaseNotes,
+                        style = typography.sub,
+                        color = colors.inkSecondary,
+                        maxLines = 6,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(modifier = Modifier.height(spacing.md))
+                MiswolfPrimaryButton(
+                    text = "更新する",
+                    onClick = { onStartUpdate(candidate) },
+                )
+                Spacer(modifier = Modifier.height(spacing.sm))
+                MiswolfSecondaryButton(
+                    text = "あとで",
+                    onClick = onDismissUpdate,
+                )
+            }
+            HorizontalDivider(thickness = MiswolfTokens.stroke.hairline, color = colors.brand)
+        }
+
+        is AppUpdateState.Downloading -> {
+            val pctText = updateState.progressPercent?.let { "$it%" } ?: "取得中..."
+            Spacer(modifier = Modifier.height(spacing.sm))
+            Text(
+                text = "v${updateState.candidate.versionName} をダウンロード中（$pctText）...",
+                style = typography.sub,
+                color = colors.inkSecondary,
+            )
+            Spacer(modifier = Modifier.height(spacing.xs))
+            if (updateState.progressPercent != null) {
+                LinearProgressIndicator(
+                    progress = { updateState.progressPercent / 100f },
+                    modifier = Modifier.fillMaxWidth(),
+                    color = colors.brand,
+                    trackColor = colors.surface,
+                )
+            } else {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = colors.brand,
+                    trackColor = colors.surface,
+                )
+            }
+        }
+
+        is AppUpdateState.Verifying -> {
+            Spacer(modifier = Modifier.height(spacing.sm))
+            Text(
+                text = "ダウンロードした APK を検証しています...",
+                style = typography.sub,
+                color = colors.inkSecondary,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
+
+        is AppUpdateState.Installing -> {
+            Spacer(modifier = Modifier.height(spacing.sm))
+            Text(
+                text = "v${updateState.candidate.versionName} を適用しています...",
+                style = typography.sub,
+                color = colors.inkSecondary,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
+
+        is AppUpdateState.NeedsInstallPermission -> {
+            Spacer(modifier = Modifier.height(spacing.md))
+            Text(
+                text = "アプリ内から更新するため、初回のみ「不明なアプリのインストール」を許可してください。",
+                style = typography.sub,
+                color = colors.inkSecondary,
+            )
+            Spacer(modifier = Modifier.height(spacing.sm))
+            MiswolfPrimaryButton(
+                text = "許可設定を開く",
+                onClick = onOpenInstallPermissionSettings,
+            )
+        }
+
+        is AppUpdateState.AwaitingUserConfirmation -> {
+            Spacer(modifier = Modifier.height(spacing.md))
+            Text(
+                text = "OS の確認画面から更新を完了してください。",
+                style = typography.sub,
+                color = colors.inkSecondary,
+            )
+            Spacer(modifier = Modifier.height(spacing.sm))
+            MiswolfPrimaryButton(
+                text = "更新を完了する",
+                onClick = onConfirmPendingInstall,
+            )
+        }
+
+        is AppUpdateState.Error -> {
+            Spacer(modifier = Modifier.height(spacing.sm))
+            Text(
+                text = updateState.message,
+                style = typography.sub,
+                color = colors.alert,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
+            )
+            val retryTarget = updateState.retryCandidate
+            val manualUrl = updateState.manualDownloadUrl
+            if (retryTarget != null) {
+                Spacer(modifier = Modifier.height(spacing.sm))
+                MiswolfSecondaryButton(
+                    text = "再試行",
+                    onClick = { onStartUpdate(retryTarget) },
+                )
+            } else if (manualUrl != null) {
+                Spacer(modifier = Modifier.height(spacing.sm))
+                MiswolfSecondaryButton(
+                    text = "GitHub Releases を開く",
+                    onClick = { onOpenManualDownload(manualUrl) },
+                )
+            }
+        }
     }
 }

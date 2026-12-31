@@ -1,0 +1,335 @@
+name: miswolf-release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.2.0)"
+        required: true
+        type: string
+      base_version_code:
+        description: "Base versionCode integer (optional; defaults to app/build.gradle.kts)"
+        required: false
+        type: string
+        default: ""
+      force_update:
+        description: "Mark this release as a mandatory silent force update"
+        required: false
+        type: boolean
+        default: false
+      min_supported_base_version_code:
+        description: "Minimum baseVersionCode allowed without force update (0 = disabled)"
+        required: false
+        type: string
+        default: "0"
+      release_notes:
+        description: "Short release notes shown in-app"
+        required: false
+        type: string
+        default: ""
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify-release-gates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.11.1
+      - name: Run static guardrails and license audit
+        run: |
+          python3 scripts/ci/check_static_guardrails.py
+          python3 scripts/ci/check_a11y_and_cvd.py
+          python3 scripts/ci/check_licenses.py
+          gradle detekt --stacktrace
+      - name: Run JVM unit tests
+        run: gradle :core-domain:test :ml-separation:test :app:testDebugUnitTest -PexcludeRoborazzi=true --stacktrace
+
+  build-and-publish-release:
+    needs: [verify-release-gates]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          fetch-tags: true
+
+      - name: Validate signing secrets
+        env:
+          KEYSTORE_B64: ${{ secrets.MISWOLF_KEYSTORE_BASE64 }}
+          KEYSTORE_PW: ${{ secrets.MISWOLF_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.MISWOLF_KEY_ALIAS }}
+          KEY_PW: ${{ secrets.MISWOLF_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PW" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PW" ]; then
+            echo "::error::Missing one or more required signing secrets (MISWOLF_KEYSTORE_BASE64, MISWOLF_KEYSTORE_PASSWORD, MISWOLF_KEY_ALIAS, MISWOLF_KEY_PASSWORD)."
+            exit 1
+          fi
+
+      - name: Resolve release metadata
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_BASE_CODE: ${{ inputs.base_version_code }}
+          INPUT_FORCE: ${{ inputs.force_update }}
+          INPUT_MIN_CODE: ${{ inputs.min_supported_base_version_code }}
+          INPUT_NOTES: ${{ inputs.release_notes }}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          python3 - << 'PY'
+          import json, os, re, subprocess, urllib.error, urllib.request
+          from pathlib import Path
+
+          event = os.environ["EVENT_NAME"]
+          tag = os.environ["INPUT_TAG"].strip() if event == "workflow_dispatch" else os.environ["REF_NAME"].strip()
+          if not re.match(r"^v\d+\.\d+\.\d+([-.+][0-9A-Za-z.-]+)?$", tag):
+              raise SystemExit(f"Invalid release tag format: {tag}")
+          version_name = tag[1:]
+
+          gradle_text = Path("app/build.gradle.kts").read_text(encoding="utf-8")
+          m = re.search(r'if \(rawBaseVersionCode\.isNullOrEmpty\(\)\)\s*\{\s*(\d+)\s*\}', gradle_text)
+          default_code = int(m.group(1)) if m else 1
+          input_code = os.environ["INPUT_BASE_CODE"].strip()
+          base_code = int(input_code) if input_code else default_code
+          if base_code <= 0:
+              raise SystemExit(f"base_version_code must be positive, got: {base_code}")
+
+          tag_msg = subprocess.check_output(["git", "tag", "-l", "--format=%(contents)", tag], text=True).strip()
+          input_notes = os.environ["INPUT_NOTES"].strip()
+          release_notes = input_notes if input_notes else tag_msg
+
+          force_update = os.environ["INPUT_FORCE"].strip().lower() == "true"
+          if event != "workflow_dispatch":
+              if re.search(r"(?im)^\s*(\[FORCE_UPDATE]|force_update\s*:\s*true)\s*$", tag_msg):
+                  force_update = True
+
+          min_code_raw = os.environ["INPUT_MIN_CODE"].strip() or "0"
+          min_code = int(min_code_raw)
+
+          # Verify base_version_code is strictly greater than the previous published manifest when tagging a new release.
+          repo = os.environ["GITHUB_REPOSITORY"]
+          token = os.environ["GH_TOKEN"]
+          try:
+              req = urllib.request.Request(
+                  f"https://api.github.com/repos/{repo}/releases/latest",
+                  headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json", "User-Agent": "miswolf-release-ci"},
+              )
+              with urllib.request.urlopen(req, timeout=15) as r:
+                  latest = json.loads(r.read().decode("utf-8"))
+              if latest.get("tag_name") != tag:
+                  for asset in latest.get("assets", []):
+                      if asset.get("name") == "update-manifest.json":
+                          mreq = urllib.request.Request(
+                              asset["browser_download_url"],
+                              headers={"User-Agent": "miswolf-release-ci"},
+                          )
+                          with urllib.request.urlopen(mreq, timeout=15) as mr:
+                              prev_manifest = json.loads(mr.read().decode("utf-8"))
+                          prev_code = int(prev_manifest.get("base_version_code", 0))
+                          if prev_code > 0 and base_code <= prev_code:
+                              raise SystemExit(
+                                  f"base_version_code ({base_code}) must be greater than previous release "
+                                  f"{latest.get('tag_name')} ({prev_code}). Bump app/build.gradle.kts or pass base_version_code."
+                              )
+                          break
+          except urllib.error.HTTPError as e:
+              if e.code != 404:
+                  raise SystemExit(f"Failed to check previous release monotonicity (HTTP {e.code}): {e}")
+
+          notes_file = Path(os.environ["RUNNER_TEMP"]) / "release_notes.txt"
+          notes_file.write_text(release_notes, encoding="utf-8")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"tag={tag}\n")
+              out.write(f"version_name={version_name}\n")
+              out.write(f"base_version_code={base_code}\n")
+              out.write(f"force_update={'true' if force_update else 'false'}\n")
+              out.write(f"min_supported_base_version_code={min_code}\n")
+              out.write(f"notes_file={notes_file}\n")
+          PY
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install NDK r28, CMake 3.22.1, and SDK 35
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1)
+          test -n "$SDKMANAGER"
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "ndk;28.0.13004108" "cmake;3.22.1" "build-tools;35.0.0" "platforms;android-35"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.11.1
+
+      - name: Decode release keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.MISWOLF_KEYSTORE_BASE64 }}
+        run: |
+          printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 -d > "$RUNNER_TEMP/miswolf-release.jks"
+          chmod 600 "$RUNNER_TEMP/miswolf-release.jks"
+
+      - name: Build signed release APKs
+        env:
+          MISWOLF_KEYSTORE_PATH: ${{ runner.temp }}/miswolf-release.jks
+          MISWOLF_KEYSTORE_PASSWORD: ${{ secrets.MISWOLF_KEYSTORE_PASSWORD }}
+          MISWOLF_KEY_ALIAS: ${{ secrets.MISWOLF_KEY_ALIAS }}
+          MISWOLF_KEY_PASSWORD: ${{ secrets.MISWOLF_KEY_PASSWORD }}
+          MISWOLF_VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          MISWOLF_BASE_VERSION_CODE: ${{ steps.meta.outputs.base_version_code }}
+        run: gradle :app:assembleRelease --stacktrace
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/miswolf-release.jks"
+
+      - name: Verify APK signatures and 16KB ELF alignment
+        env:
+          MISWOLF_REQUIRE_ZIPALIGN: "1"
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export PATH="$SDK_ROOT/build-tools/35.0.0:$PATH"
+          APKSIGNER="$SDK_ROOT/build-tools/35.0.0/apksigner"
+          test -x "$APKSIGNER"
+          for apk in app/build/outputs/apk/release/*.apk; do
+            echo "Verifying $apk"
+            "$APKSIGNER" verify --print-certs "$apk"
+            bash scripts/ci/check_16kb_alignment.sh "$apk"
+          done
+
+      - name: Upload R8 mapping.txt
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-r8-mapping-${{ steps.meta.outputs.tag }}
+          if-no-files-found: error
+          path: app/build/outputs/mapping/release/mapping.txt
+
+      - name: Package signed APKs, SHA256SUMS.txt, and update-manifest.json
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          BASE_VERSION_CODE: ${{ steps.meta.outputs.base_version_code }}
+          FORCE_UPDATE: ${{ steps.meta.outputs.force_update }}
+          MIN_SUPPORTED_CODE: ${{ steps.meta.outputs.min_supported_base_version_code }}
+          NOTES_FILE: ${{ steps.meta.outputs.notes_file }}
+        run: |
+          python3 - << 'PY'
+          import hashlib, json, os, shutil
+          from pathlib import Path
+
+          tag = os.environ["TAG"]
+          version_name = os.environ["VERSION_NAME"]
+          base_code = int(os.environ["BASE_VERSION_CODE"])
+          force_update = os.environ["FORCE_UPDATE"].lower() == "true"
+          min_supported = int(os.environ["MIN_SUPPORTED_CODE"])
+          release_notes = Path(os.environ["NOTES_FILE"]).read_text(encoding="utf-8").strip()
+
+          apk_dir = Path("app/build/outputs/apk/release")
+          dist_dir = Path("dist")
+          dist_dir.mkdir(parents=True, exist_ok=True)
+
+          apks = sorted(apk_dir.glob("*.apk"))
+          if not apks:
+              raise SystemExit("No release APKs found.")
+
+          manifest_apks = []
+          sha_lines = []
+          for apk in apks:
+              if "unsigned" in apk.name.lower():
+                  raise SystemExit(f"Refusing to publish unsigned APK: {apk.name}")
+              lower = apk.name.lower()
+              if "arm64-v8a" in lower:
+                  abi = "arm64-v8a"
+              elif "x86_64" in lower:
+                  abi = "x86_64"
+              elif "universal" in lower:
+                  abi = "universal"
+              else:
+                  continue
+
+              dest_name = f"miswolf-{tag}-{abi}.apk"
+              dest_path = dist_dir / dest_name
+              shutil.copy2(apk, dest_path)
+
+              hasher = hashlib.sha256()
+              with dest_path.open("rb") as f:
+                  for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                      hasher.update(chunk)
+              digest = hasher.hexdigest()
+              size_bytes = dest_path.stat().st_size
+              sha_lines.append(f"{digest}  {dest_name}")
+              manifest_apks.append({
+                  "abi": abi,
+                  "file_name": dest_name,
+                  "sha256": digest,
+                  "size_bytes": size_bytes,
+              })
+
+          if not manifest_apks:
+              raise SystemExit("No expected ABI APKs (arm64-v8a, x86_64, universal) were produced.")
+
+          (dist_dir / "SHA256SUMS.txt").write_text("\n".join(sha_lines) + "\n", encoding="utf-8")
+
+          manifest = {
+              "schema_version": 1,
+              "tag_name": tag,
+              "version_name": version_name,
+              "base_version_code": base_code,
+              "min_supported_base_version_code": min_supported,
+              "force_update": force_update,
+              "release_notes": release_notes,
+              "apks": manifest_apks,
+          }
+          (dist_dir / "update-manifest.json").write_text(
+              json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+              encoding="utf-8",
+          )
+          PY
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          FORCE_UPDATE: ${{ steps.meta.outputs.force_update }}
+          NOTES_FILE: ${{ steps.meta.outputs.notes_file }}
+        run: |
+          NOTES=$(cat "$NOTES_FILE")
+          if [ -z "$NOTES" ]; then
+            NOTES="miswolf $TAG signed release."
+          fi
+          if [ "$FORCE_UPDATE" = "true" ] && ! printf '%s' "$NOTES" | grep -qiE '^\s*(\[FORCE_UPDATE\]|force_update\s*:\s*true)\s*$'; then
+            NOTES="${NOTES}"$'\n\n'"[FORCE_UPDATE]"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+            gh release edit "$TAG" --notes "$NOTES"
+          else
+            gh release create "$TAG" dist/* \
+              --title "miswolf $TAG" \
+              --notes "$NOTES"
+          fi

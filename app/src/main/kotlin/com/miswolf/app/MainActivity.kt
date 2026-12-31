@@ -1,7 +1,10 @@
 package com.miswolf.app
 
+import android.app.Activity
 import android.content.ComponentCallbacks2
+import android.content.Intent
 import android.graphics.Color as AndroidColor
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -23,6 +26,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -30,13 +34,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.miswolf.app.ui.components.CoverArtCache
+import com.miswolf.app.ui.components.ForceUpdateOverlay
 import com.miswolf.app.ui.components.MiswolfBottomBar
 import com.miswolf.app.ui.components.SeparationMiniBar
 import com.miswolf.app.ui.components.StartupPitchStaircaseOverlay
@@ -51,6 +62,10 @@ import com.miswolf.app.ui.state.SeparationMiniBarAction
 import com.miswolf.app.ui.state.ThermalLevel
 import com.miswolf.app.ui.theme.MiswolfTheme
 import com.miswolf.app.ui.theme.MiswolfTokens
+import com.miswolf.app.update.AppUpdateCoordinator
+import com.miswolf.app.update.AppUpdateState
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -98,6 +113,35 @@ class MainActivity : ComponentActivity() {
 private fun MiswolfRootApp(
     initialPlayStartupAnimation: Boolean = false,
 ) {
+    val context = LocalContext.current
+    val appContext = context.applicationContext
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val updateCoordinator = remember(appContext) {
+        MiswolfApplication.containerFrom(appContext).updateCoordinator
+    }
+    val isForceBlockingFlow = remember(updateCoordinator) {
+        updateCoordinator.state.map { it.isForceBlocking }.distinctUntilChanged()
+    }
+    val isForceBlocking by isForceBlockingFlow.collectAsStateWithLifecycle(initialValue = false)
+
+    LaunchedEffect(updateCoordinator) {
+        // Yield the first frame before issuing startup network check so cold start stays smooth.
+        withFrameNanos { }
+        updateCoordinator.checkOnStartupOnce()
+    }
+
+    DisposableEffect(lifecycleOwner, updateCoordinator) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                updateCoordinator.onHostResumed()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
@@ -116,6 +160,14 @@ private fun MiswolfRootApp(
         }
     }
 
+    LaunchedEffect(isForceBlocking) {
+        if (isForceBlocking) {
+            showStartupOverlay = false
+            showSettingsSheet = false
+            showCalibrationModal = false
+        }
+    }
+
     val currentTab = when {
         currentDestination?.hasRoute<HomeRoute>() == true -> 0
         currentDestination?.hasRoute<KaraokeRoute>() == true -> 1
@@ -124,6 +176,7 @@ private fun MiswolfRootApp(
     }
     val showBottomBar = currentTab >= 0
     val isStartupOverlayVisible = showStartupOverlay &&
+        !isForceBlocking &&
         (currentDestination == null || currentDestination.hasRoute<HomeRoute>())
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -131,7 +184,13 @@ private fun MiswolfRootApp(
             modifier = Modifier
                 .fillMaxSize()
                 .background(MiswolfTokens.colors.canvas)
-                .then(if (isStartupOverlayVisible) Modifier.clearAndSetSemantics { } else Modifier),
+                .then(
+                    if (isForceBlocking || isStartupOverlayVisible) {
+                        Modifier.clearAndSetSemantics { }
+                    } else {
+                        Modifier
+                    },
+                ),
             containerColor = MiswolfTokens.colors.canvas,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             snackbarHost = {
@@ -196,10 +255,10 @@ private fun MiswolfRootApp(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding),
-                showCalibrationModal = showCalibrationModal,
+                showCalibrationModal = showCalibrationModal && !isForceBlocking,
                 onOpenCalibration = { showCalibrationModal = true },
                 onDismissCalibration = { showCalibrationModal = false },
-                showSettingsSheet = showSettingsSheet,
+                showSettingsSheet = showSettingsSheet && !isForceBlocking,
                 onOpenSettings = { showSettingsSheet = true },
                 onDismissSettings = { showSettingsSheet = false },
                 onSeparationBannerChange = { banner -> separationBanner = banner },
@@ -215,5 +274,97 @@ private fun MiswolfRootApp(
                 onFinished = { showStartupOverlay = false },
             )
         }
+
+        UpdateOverlayHost(
+            updateCoordinator = updateCoordinator,
+            onShowMessage = { message ->
+                scope.launch { snackbarHostState.showSnackbar(message) }
+            },
+        )
+    }
+}
+
+@Composable
+private fun UpdateOverlayHost(
+    updateCoordinator: AppUpdateCoordinator,
+    onShowMessage: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val updateState by updateCoordinator.state.collectAsStateWithLifecycle()
+    var isResumed by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, _ ->
+            isResumed = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    val launchIntentSafely: (Intent, String) -> Unit = { intent, errorMsg ->
+        runCatching {
+            val launchIntent = Intent(intent).apply {
+                if (context !is Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            context.startActivity(launchIntent)
+        }.onFailure {
+            onShowMessage(errorMsg)
+        }
+    }
+
+    val isAwaitingConfirm = updateState is AppUpdateState.AwaitingUserConfirmation
+    LaunchedEffect(isAwaitingConfirm, isResumed) {
+        if (isAwaitingConfirm && isResumed) {
+            val confirmIntent = updateCoordinator.takeAutoLaunchConfirmIntent()
+            if (confirmIntent != null) {
+                launchIntentSafely(confirmIntent, "インストール確認画面を開けませんでした。")
+            }
+        }
+    }
+
+    val deferredAudioMessage = (updateState as? AppUpdateState.Error)
+        ?.takeIf { !it.isForce && it.retryCandidate?.isForceUpdate == true }
+        ?.message
+    LaunchedEffect(deferredAudioMessage) {
+        if (deferredAudioMessage != null) {
+            onShowMessage(deferredAudioMessage)
+        }
+    }
+
+    if (updateState.isForceBlocking) {
+        ForceUpdateOverlay(
+            state = updateState,
+            onOpenInstallPermissionSettings = {
+                launchIntentSafely(
+                    updateCoordinator.createInstallPermissionIntent(),
+                    "インストール許可設定画面を開けませんでした。",
+                )
+            },
+            onConfirmPendingInstall = {
+                val confirmIntent = updateCoordinator.peekPendingConfirmIntent()
+                if (confirmIntent != null) {
+                    launchIntentSafely(confirmIntent, "インストール確認画面を開けませんでした。")
+                } else {
+                    val state = updateState
+                    if (state is AppUpdateState.AwaitingUserConfirmation) {
+                        updateCoordinator.startUpdate(state.candidate)
+                    }
+                }
+            },
+            onRetry = { candidate -> updateCoordinator.startUpdate(candidate) },
+            onOpenManualDownload = { url ->
+                launchIntentSafely(
+                    Intent(Intent.ACTION_VIEW, Uri.parse(url)),
+                    "GitHub Releases を開けませんでした。",
+                )
+            },
+        )
     }
 }

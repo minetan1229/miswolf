@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -56,6 +57,7 @@ import com.miswolf.app.ui.viewmodel.HomeViewModel
 import com.miswolf.app.ui.viewmodel.KaraokeViewModel
 import com.miswolf.app.ui.viewmodel.SettingsViewModel
 import com.miswolf.app.ui.viewmodel.SingViewModel
+import com.miswolf.app.update.AppUpdateState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
@@ -618,6 +620,10 @@ fun MiswolfNavHost(
     if (showSettingsSheet) {
         val settingsViewModel: SettingsViewModel = viewModel(factory = settingsFactory)
         val settingsState by settingsViewModel.uiState.collectAsStateWithLifecycle()
+        val updateCoordinator = remember(appContext) {
+            MiswolfApplication.containerFrom(appContext).updateCoordinator
+        }
+        val updateState by updateCoordinator.state.collectAsStateWithLifecycle()
 
         LaunchedEffect(Unit) {
             settingsViewModel.refreshUsage()
@@ -630,11 +636,63 @@ fun MiswolfNavHost(
             onNavigateBack = onDismissSettings,
         )
 
-        SettingsSheet(
-            state = settingsState,
-            onEvent = settingsViewModel::onEvent,
-            onDismiss = onDismissSettings,
-        )
+        if (!updateState.isForceBlocking) {
+            SettingsSheet(
+                state = settingsState,
+                onEvent = settingsViewModel::onEvent,
+                onDismiss = onDismissSettings,
+                currentVersionName = updateCoordinator.currentVersionName,
+                updateState = updateState,
+                onCheckForUpdates = updateCoordinator::checkManually,
+                onStartUpdate = updateCoordinator::startUpdate,
+                onDismissUpdate = updateCoordinator::dismissOptionalUpdate,
+                onOpenInstallPermissionSettings = {
+                    runCatching {
+                        val intent = updateCoordinator.createInstallPermissionIntent()
+                        if (context !is Activity) {
+                            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(intent)
+                    }.onFailure {
+                        onShowMessage("インストール許可設定画面を開けませんでした。")
+                    }
+                },
+                onConfirmPendingInstall = {
+                    val confirmIntent = updateCoordinator.peekPendingConfirmIntent()
+                    if (confirmIntent != null) {
+                        runCatching {
+                            val launchIntent = Intent(confirmIntent).apply {
+                                if (context !is Activity) {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                            }
+                            context.startActivity(launchIntent)
+                        }.onFailure {
+                            onShowMessage("インストール確認画面を開けませんでした。")
+                        }
+                    } else {
+                        val current = updateState
+                        if (current is AppUpdateState.AwaitingUserConfirmation) {
+                            updateCoordinator.startUpdate(current.candidate)
+                        } else {
+                            onShowMessage("確認画面を再取得できませんでした。もう一度更新をお試しください。")
+                        }
+                    }
+                },
+                onOpenManualDownload = { url ->
+                    runCatching {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                            if (context !is Activity) {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                        }
+                        context.startActivity(intent)
+                    }.onFailure {
+                        onShowMessage("GitHub Releases を開けませんでした。")
+                    }
+                },
+            )
+        }
     }
 }
 
