@@ -31,12 +31,12 @@ if (signingVarsProvided in 1..3) {
 
 val rawBaseVersionCode = providers.environmentVariable("MISWOLF_BASE_VERSION_CODE").orNull?.trim()
 val baseVersionCode = if (rawBaseVersionCode.isNullOrEmpty()) {
-    1
+    2
 } else {
     rawBaseVersionCode.toIntOrNull()?.takeIf { it > 0 }
         ?: throw GradleException("MISWOLF_BASE_VERSION_CODE must be a positive integer, got: '$rawBaseVersionCode'")
 }
-val appVersionName = providers.environmentVariable("MISWOLF_VERSION_NAME").orNull?.takeIf { it.isNotBlank() } ?: "0.1.0"
+val appVersionName = providers.environmentVariable("MISWOLF_VERSION_NAME").orNull?.takeIf { it.isNotBlank() } ?: "0.2.0"
 
 android {
     namespace = "com.miswolf.app"
